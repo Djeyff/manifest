@@ -95,12 +95,16 @@ function repo<T extends object>(rows: T[] = []) {
         ),
         options?.order,
       )[0] ?? null,
+    // Match by `id` ONLY when the row carries one: audit rows have a uuid,
+    // so every audit write is its own row and an audit COUNT is real.
     save: async (row: T) => {
-      const i = state.rows.findIndex(
-        (r) =>
-          (r as Record<string, unknown>)['wallet_id'] === (row as Record<string, unknown>)['wallet_id'] ||
-          (r as Record<string, unknown>)['id'] === (row as Record<string, unknown>)['id'],
-      );
+      const id = (row as Record<string, unknown>)['id'];
+      const i =
+        id === undefined
+          ? state.rows.findIndex(
+              (r) => (r as Record<string, unknown>)['wallet_id'] === (row as Record<string, unknown>)['wallet_id'],
+            )
+          : state.rows.findIndex((r) => (r as Record<string, unknown>)['id'] === id);
       if (i >= 0) state.rows[i] = row;
       else state.rows.push(row);
       return row;

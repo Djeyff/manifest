@@ -2,7 +2,7 @@ import { AddWalletOwnerIntents1803600000000 } from './1803600000000-AddWalletOwn
 
 /** A query runner that records every SQL string it is asked to run. */
 async function run(direction: 'up' | 'down'): Promise<string[]> {
-  const query = jest.fn(async (sql: string) => []);
+  const query = jest.fn(async (_sql: string) => []);
   await new AddWalletOwnerIntents1803600000000()[direction]({ query } as never);
   return query.mock.calls.map(([sql]) => String(sql));
 }

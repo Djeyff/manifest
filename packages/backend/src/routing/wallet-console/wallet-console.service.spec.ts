@@ -55,12 +55,19 @@ function makeRepo<T extends object>(rows: T[] = []) {
       );
       return orderBy(list, options?.order)[0] ?? null;
     }),
+    // Match by `id` ONLY when the row carries one: audit rows have a uuid,
+    // so a second audit write is a SECOND row and an audit COUNT assertion
+    // is real (matching by wallet_id collapsed them into one).
     save: jest.fn(async (row: T) => {
-      const index = state.rows.findIndex(
-        (r) =>
-          (r as Record<string, unknown>).id === (row as Record<string, unknown>).id ||
-          (r as Record<string, unknown>).wallet_id === (row as Record<string, unknown>).wallet_id,
-      );
+      const id = (row as Record<string, unknown>).id;
+      const index =
+        id === undefined
+          ? state.rows.findIndex(
+              (r) =>
+                (r as Record<string, unknown>).wallet_id ===
+                (row as Record<string, unknown>).wallet_id,
+            )
+          : state.rows.findIndex((r) => (r as Record<string, unknown>).id === id);
       if (index >= 0) state.rows[index] = row;
       else state.rows.push(row);
       return row;
@@ -127,8 +134,11 @@ function buildService(
   );
   const auditRepo = makeRepo<WalletSettingsAudit>([]);
   const intentRepo = makeRepo<WalletOwnerIntent>([]);
+  // A FRESH ledger sink per service instance: the sequence number is derived
+  // from the rows the sink already holds, so a shared file would grow the id
+  // past two digits across runs and break the D-YYYY-MM-DD-NN contract.
   const ledger = new DecisionLedgerService(
-    opts.ledgerFile ?? '/tmp/ret720-ledger-does-not-exist/x.jsonl',
+    opts.ledgerFile ?? join(mkdtempSync(join(tmpdir(), 'ret720-ledger-')), 'decisions.jsonl'),
   );
   const service = new WalletConsoleService(
     tenantRepo as never,

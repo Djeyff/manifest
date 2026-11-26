@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -125,8 +126,18 @@ export interface WalletStateView {
 export interface WalletIntentWriteResult {
   changed: boolean;
   action: WalletIntentAction;
-  /** The governed accounts the intent rows were written for. */
+  /**
+   * The governed accounts of the wallet.
+   * - `changed: true`  -> exactly the accounts an intent row was written for.
+   * - `changed: false` -> ALL governed accounts of the wallet (nothing was
+   *   written: the intent was already in place, or a concurrent identical
+   *   write won the race).
+   */
   accounts: string[];
+  /**
+   * The intent row: `at` is the stamp ACTUALLY written (the nudged
+   * `created_at`), not the wall clock of the request.
+   */
   intent: { action: string; actor: string; reason: string; at: string } | null;
   audit_id: string | null;
   ruling: MintedRuling | null;
@@ -135,6 +146,36 @@ export interface WalletIntentWriteResult {
 
 const PRIORITY_MIN = 0;
 const PRIORITY_MAX = 1000;
+
+/**
+ * Epoch millis of a `created_at` value.
+ *
+ * TypeORM hydrates a `timestamp` column as a JS Date (DateUtils
+ * .normalizeHydratedDate), so the value can be a Date, an ISO string or a
+ * number. Every comparison on the column therefore goes through this helper
+ * — comparing a Date against an ISO string with `>=` is always false.
+ */
+export function epochMs(value: unknown): number {
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === 'number') return value;
+  if (typeof value === 'string' && value !== '') return Date.parse(value);
+  return Number.NaN;
+}
+
+/** The ISO stamp of a hydrated `created_at` (Date -> ISO, string -> as-is). */
+export function isoStamp(value: unknown): string {
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === 'string' && value !== '') return value;
+  const ms = epochMs(value);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : '';
+}
+
+/** Postgres unique_violation: the same row was written concurrently. */
+function isUniqueViolation(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  const driverCode = (error as { driverError?: { code?: unknown } } | null)?.driverError?.code;
+  return code === '23505' || driverCode === '23505';
+}
 
 /** The room a key serves, derived from its label prefix (RCR / CCR / OTHER). */
 export function roomOfLabel(label: string): string {
@@ -146,6 +187,8 @@ export function roomOfLabel(label: string): string {
 
 @Injectable()
 export class WalletConsoleService {
+  private readonly logger = new Logger(WalletConsoleService.name);
+
   constructor(
     @InjectRepository(Tenant)
     private readonly tenantRepo: Repository<Tenant>,
@@ -273,7 +316,6 @@ export class WalletConsoleService {
     input: { action?: unknown; reason?: unknown },
   ): Promise<WalletIntentWriteResult> {
     await this.assertOwner(tenantId, userId);
-    if (!userId) throw new UnauthorizedException('An authenticated user is required');
     const action = WALLET_INTENT_ACTIONS.find((a) => a === input?.action);
     if (!action) throw new BadRequestException("action must be 'pause' or 'resume'");
     if (input.reason !== undefined && input.reason !== null && typeof input.reason !== 'string') {
@@ -285,6 +327,12 @@ export class WalletConsoleService {
         `reason must be at most ${WALLET_INTENT_REASON_MAX} characters`,
       );
     }
+    // Postgres text rejects control characters (0x00 included) — the insert
+    // would blow up AFTER the ledger + audit rows were already written, so the
+    // reason is screened at the trust boundary instead.
+    if (/[\u0000-\u001F\u007F]/.test(reason)) {
+      throw new BadRequestException('reason must not contain control characters');
+    }
     const wallet = await this.findWallet(tenantId, walletId);
     const accounts = await this.governedAccounts(tenantId, wallet.id);
     if (accounts.length === 0) {
@@ -292,12 +340,10 @@ export class WalletConsoleService {
     }
 
     const before = await this.stateViewOf(wallet, tenantId);
+    const latestByAccount = await this.latestIntentsByAccount(accounts);
     const pending: string[] = [];
-    const latestByAccount = new Map<string, WalletOwnerIntent | null>();
     for (const account of accounts) {
-      const latest = await this.latestIntentFor(account);
-      latestByAccount.set(account, latest);
-      if (latest?.action !== action) pending.push(account);
+      if (latestByAccount.get(account)?.action !== action) pending.push(account);
     }
     if (pending.length === 0) {
       const last = this.newestOf(latestByAccount);
@@ -306,7 +352,12 @@ export class WalletConsoleService {
         action,
         accounts,
         intent: last
-          ? { action: last.action, actor: last.actor, reason: last.reason, at: last.created_at }
+          ? {
+              action: last.action,
+              actor: last.actor,
+              reason: last.reason,
+              at: isoStamp(last.created_at),
+            }
           : null,
         audit_id: null,
         ruling: null,
@@ -314,56 +365,113 @@ export class WalletConsoleService {
       };
     }
 
-    const actor: string = userId;
+    // assertOwner already answered 401 for a null user — the actor is set.
+    const actor = userId as string;
     const now = new Date().toISOString();
+    const nowMs = Date.parse(now);
     const summary = `owner ${action} intent for wallet ${wallet.name} (${pending.join(', ')})${
       reason ? `: ${reason}` : ''
     }`;
-    const ruling = await this.ledger.mint({
-      tenant_id: tenantId,
-      wallet_id: wallet.id,
-      actor_user_id: actor,
-      action: `intent.${action}`,
-      summary,
-      before: { state: before.state } as unknown as Record<string, unknown>,
-      after: {
-        intent: { action, actor, reason, at: now },
-        accounts: pending,
-      } as unknown as Record<string, unknown>,
-    });
 
-    const audit = Object.assign(new WalletSettingsAudit(), {
-      id: randomUUID(),
-      wallet_id: wallet.id,
-      tenant_id: tenantId,
-      actor_user_id: actor,
-      action: `intent.${action}`,
-      before: { state: before.state } as unknown as Record<string, unknown>,
-      after: {
-        intent: { action, actor, reason, at: now },
-        accounts: pending,
-      } as unknown as Record<string, unknown>,
-      ruling_id: ruling.id,
-      created_at: now,
-    });
-    await this.auditRepo.save(audit);
-
+    // 1) THE INTENT ROWS FIRST. They are the write; the ledger ruling and
+    //    the audit row are RECEIPTS of it. A receipt can fail, the write
+    //    cannot be undone.
+    const stamps = new Map<string, string>();
     for (const account of pending) {
+      const latest = latestByAccount.get(account);
       // The composite PK includes created_at: nudge the stamp past the newest
       // row this intent replaces so two writes can never collide on it.
-      const latest = latestByAccount.get(account);
+      // TypeORM hydrates the column as a JS Date -> compare NUMERICALLY.
+      const latestMs = latest ? epochMs(latest.created_at) : Number.NaN;
       const stamp =
-        latest && latest.created_at >= now
-          ? new Date(Date.parse(latest.created_at) + 1).toISOString()
+        latest && Number.isFinite(latestMs) && latestMs >= nowMs
+          ? new Date(latestMs + 1).toISOString()
           : now;
-      await this.intentRepo.insert(
-        Object.assign(new WalletOwnerIntent(), {
-          account,
-          action,
-          actor,
-          reason,
-          created_at: stamp,
-        }),
+      stamps.set(account, stamp);
+    }
+    try {
+      for (const account of pending) {
+        await this.intentRepo.insert(
+          Object.assign(new WalletOwnerIntent(), {
+            account,
+            action,
+            actor,
+            reason,
+            created_at: stamps.get(account) ?? now,
+          }),
+        );
+      }
+    } catch (error) {
+      if (!isUniqueViolation(error)) throw error;
+      // 23505: a concurrent identical write landed this row first. Re-read
+      // the state and answer "nothing changed" — no mint, no audit.
+      const after = await this.stateViewOf(wallet, tenantId);
+      const last = this.newestOf(await this.latestIntentsByAccount(accounts));
+      return {
+        changed: false,
+        action,
+        accounts,
+        intent: last
+          ? {
+              action: last.action,
+              actor: last.actor,
+              reason: last.reason,
+              at: isoStamp(last.created_at),
+            }
+          : null,
+        audit_id: null,
+        ruling: null,
+        state: after,
+      };
+    }
+
+    // The stamp actually written (the newest one when several accounts were
+    // written): the answer reports what landed, not the wall clock.
+    const writtenAt = [...stamps.values()].sort((a, b) => epochMs(b) - epochMs(a))[0] ?? now;
+
+    // 2) THE RECEIPTS. A mint or audit failure AFTER the intent landed is
+    //    logged, never thrown: the owner's intent is already recorded.
+    let ruling: MintedRuling | null = null;
+    try {
+      ruling = await this.ledger.mint({
+        tenant_id: tenantId,
+        wallet_id: wallet.id,
+        actor_user_id: actor,
+        action: `intent.${action}`,
+        summary,
+        before: { state: before.state } as unknown as Record<string, unknown>,
+        after: {
+          intent: { action, actor, reason, at: writtenAt },
+          accounts: pending,
+        } as unknown as Record<string, unknown>,
+      });
+    } catch (error) {
+      this.logger.error(
+        `wallet-console: decision-ledger mint failed for wallet ${wallet.id} (intent ${action} landed): ${error}`,
+      );
+    }
+
+    let auditId: string | null = null;
+    try {
+      const audit = Object.assign(new WalletSettingsAudit(), {
+        id: randomUUID(),
+        wallet_id: wallet.id,
+        tenant_id: tenantId,
+        actor_user_id: actor,
+        action: `intent.${action}`,
+        before: { state: before.state } as unknown as Record<string, unknown>,
+        after: {
+          intent: { action, actor, reason, at: writtenAt },
+          accounts: pending,
+        } as unknown as Record<string, unknown>,
+        ruling_id: ruling?.id ?? null,
+        created_at: now,
+      });
+      await this.auditRepo.save(audit);
+      auditId = audit.id;
+    } catch (error) {
+      this.logger.error(
+        `wallet-console: audit write failed for wallet ${wallet.id} (intent ${action} landed): ${error}`,
       );
     }
 
@@ -372,8 +480,8 @@ export class WalletConsoleService {
       changed: true,
       action,
       accounts: pending,
-      intent: { action, actor, reason, at: now },
-      audit_id: audit.id,
+      intent: { action, actor, reason, at: writtenAt },
+      audit_id: auditId,
       ruling,
       state,
     };
@@ -533,20 +641,24 @@ export class WalletConsoleService {
     return this.intentRepo.findOne({ where: { account }, order: { created_at: 'DESC' } });
   }
 
-  /** The newest row across a wallet's governed accounts (null = no intent). */
-  private async lastIntentForAccounts(accounts: string[]): Promise<WalletOwnerIntent | null> {
-    const rows: WalletOwnerIntent[] = [];
+  /** The latest intent row of every governed account (null = no intent). */
+  private async latestIntentsByAccount(
+    accounts: string[],
+  ): Promise<Map<string, WalletOwnerIntent | null>> {
+    const byAccount = new Map<string, WalletOwnerIntent | null>();
     for (const account of accounts) {
-      const row = await this.latestIntentFor(account);
-      if (row) rows.push(row);
+      byAccount.set(account, await this.latestIntentFor(account));
     }
-    return this.newestOf(new Map(rows.map((r) => [r.account, r])));
+    return byAccount;
   }
 
   private newestOf(byAccount: Map<string, WalletOwnerIntent | null>): WalletOwnerIntent | null {
     let newest: WalletOwnerIntent | null = null;
     for (const row of byAccount.values()) {
-      if (row && (newest === null || row.created_at > newest.created_at)) newest = row;
+      // created_at is hydrated as a JS Date by TypeORM -> compare numerically.
+      if (row && (newest === null || epochMs(row.created_at) > epochMs(newest.created_at))) {
+        newest = row;
+      }
     }
     return newest;
   }
@@ -558,7 +670,8 @@ export class WalletConsoleService {
    */
   private async stateViewOf(wallet: Wallet, tenantId: string): Promise<WalletStateView> {
     const accounts = await this.governedAccounts(tenantId, wallet.id);
-    const lastIntent = accounts.length > 0 ? await this.lastIntentForAccounts(accounts) : null;
+    const latestByAccount = await this.latestIntentsByAccount(accounts);
+    const lastIntent = this.newestOf(latestByAccount);
     const settings = await this.settingsRepo.findOne({ where: { wallet_id: wallet.id } });
     const members = await this.memberRepo.find({
       where: { wallet_id: wallet.id, tenant_id: tenantId },
@@ -577,12 +690,15 @@ export class WalletConsoleService {
     const governorParked =
       members.length > 0 &&
       members.some((m) => keyById.get(m.tenant_provider_id)?.is_active === false);
-    const state: WalletRuntimeState =
-      lastIntent?.action === 'pause'
-        ? 'paused_by_owner'
-        : (settings?.parked ?? false) || governorParked
-          ? 'parked_by_governor'
-          : 'running';
+    // S4 (D4 amendment): the wallet reads as owner-paused when ANY governed
+    // account's LATEST intent is a pause — a surviving pause on one account
+    // is not masked by a newer resume on another.
+    const ownerPaused = [...latestByAccount.values()].some((row) => row?.action === 'pause');
+    const state: WalletRuntimeState = ownerPaused
+      ? 'paused_by_owner'
+      : (settings?.parked ?? false) || governorParked
+        ? 'parked_by_governor'
+        : 'running';
     return {
       wallet_id: wallet.id,
       name: wallet.name,
@@ -592,7 +708,11 @@ export class WalletConsoleService {
       read_at: null,
       numbers_stale: true,
       last_intent: lastIntent
-        ? { action: lastIntent.action, actor: lastIntent.actor, at: lastIntent.created_at }
+        ? {
+            action: lastIntent.action,
+            actor: lastIntent.actor,
+            at: isoStamp(lastIntent.created_at),
+          }
         : null,
       keys_active: keysActive,
     };

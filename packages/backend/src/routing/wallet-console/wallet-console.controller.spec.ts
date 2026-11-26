@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   INestApplication,
   NotFoundException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import request from 'supertest';
 import { WalletConsoleController } from './wallet-console.controller';
@@ -62,6 +63,9 @@ describe('WalletConsoleController (RET-720)', () => {
         walletId: string,
         body: { action?: unknown; reason?: unknown },
       ): Promise<WalletIntentWriteResult> => {
+        // The REAL service answers 401 for a null user (assertOwner) and 403
+        // for a non-owner — the fake must not paper over that difference.
+        if (userId === null) throw new UnauthorizedException('An authenticated user is required');
         if (userId !== 'user-1') throw new ForbiddenException('Wallet settings are owner-only');
         if (walletId === 'wallet-nope') throw new NotFoundException('Wallet not found');
         if (body.action !== 'pause' && body.action !== 'resume') {
@@ -100,6 +104,7 @@ describe('WalletConsoleController (RET-720)', () => {
         userId: string | null,
         walletId: string,
       ): Promise<WalletStateView> => {
+        if (userId === null) throw new UnauthorizedException('An authenticated user is required');
         if (userId !== 'user-1') throw new ForbiddenException('Wallet settings are owner-only');
         if (walletId === 'wallet-nope') throw new NotFoundException('Wallet not found');
         return {
@@ -314,6 +319,16 @@ describe('WalletConsoleController (RET-720)', () => {
       .post('/api/v1/wallets/wallet-1/intent')
       .send({ action: 'pause' });
     expect(res.status).toBe(403);
+  });
+
+  it('answers 401 for a null user on both new routes', async () => {
+    currentCtx = { tenantId: 'tenant-1', userId: null };
+    const post = await request(app.getHttpServer())
+      .post('/api/v1/wallets/wallet-1/intent')
+      .send({ action: 'pause' });
+    const state = await request(app.getHttpServer()).get('/api/v1/wallets/wallet-1/state');
+    expect(post.status).toBe(401);
+    expect(state.status).toBe(401);
   });
 
   it('answers 404 without a tenant context and for an unknown wallet', async () => {
