@@ -92,6 +92,17 @@ export default function WalletSettings() {
   const [saving, setSaving] = createSignal<string | null>(null);
   const [status, setStatus] = createSignal<{ tone: 'ok' | 'danger'; text: string } | null>(null);
 
+  // The owner verdict that gates the pause/unpause control. The control is
+  // MOUNTED only for the owner, so a non-owner fires no owner-only read at
+  // all (S1 of the RET-776-CR review).
+  const ownerVerdict = () => {
+    const verdict = access();
+    if (!verdict) return undefined;
+    if (verdict.owner !== true) return undefined;
+    if (verdict.available === false) return undefined;
+    return verdict;
+  };
+
   // Seed a draft per wallet the first time its settings arrive, and re-seed
   // after a save (the server's own values win over the draft).
   createEffect(() => {
@@ -402,11 +413,13 @@ export default function WalletSettings() {
                         </Show>
                       </div>
 
-                      <WalletIntentControl
-                        walletId={entry.wallet.id}
-                        walletName={displayName()}
-                        access={access()}
-                      />
+                      <Show when={ownerVerdict()}>
+                        <WalletIntentControl
+                          walletId={entry.wallet.id}
+                          walletName={displayName()}
+                          access={access()}
+                        />
+                      </Show>
 
                       <div class="wc-panel" aria-labelledby={`audit-${entry.wallet.id}`}>
                         <div class="wc-panel__title" id={`audit-${entry.wallet.id}`}>

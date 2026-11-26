@@ -14,10 +14,16 @@ import type { WalletAuditRow, WalletState } from '../../src/services/api/wallet-
  * not serve these routes until PR #17 is merged AND rolled.
  */
 
-const EVIDENCE_DIR = join(process.cwd(), 'evidence');
+/**
+ * The evidence dumps are OFF by default: the suite must never write into the
+ * source tree (S5 of the RET-776-CR review). Set `RET776C_EVIDENCE_DIR` to a
+ * directory outside the repo to collect them.
+ */
+const EVIDENCE_DIR = process.env.RET776C_EVIDENCE_DIR;
 
 /** Write the rendered DOM of a state as the architect's evidence class. */
 function dumpEvidence(name: string, html: string): void {
+  if (!EVIDENCE_DIR) return;
   mkdirSync(EVIDENCE_DIR, { recursive: true });
   writeFileSync(join(EVIDENCE_DIR, `ret776c-${name}.html`), html, 'utf8');
 }

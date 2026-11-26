@@ -170,6 +170,12 @@ export async function fetchWalletState(walletId: string): Promise<WalletState> {
 /**
  * Ask the server to pause or resume a wallet.
  *
+ * A raw `fetch`, not `fetchMutate`: the intent route needs the HTTP status
+ * (403 = not the owner, 400 = the server's own sentence) and the panel shows
+ * no toast, so `fetchMutate`'s `invalidateAll()` would only re-read the whole
+ * cache for nothing. The trail is re-read live by the control after the
+ * intent, and the tier-builder pills are refreshed explicitly.
+ *
  * The response carries the state the server ended up in — but the UI still
  * re-reads `GET /wallets/:id/state` afterwards, because a 200 with
  * `changed: false` means the intent was a no-op.

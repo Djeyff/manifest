@@ -8,6 +8,7 @@ import {
   type WalletAuditRow,
   type WalletState,
 } from '../../services/api/wallet-settings.js';
+import { refreshWalletStates } from '../../services/api/wallet-states.js';
 import { Callout, Pill } from './Console.js';
 import './wallet-console.css';
 
@@ -95,9 +96,23 @@ export default function WalletIntentControl(props: WalletIntentControlProps): JS
   const [error, setError] = createSignal<string | null>(null);
   /** A short note after a successful round-trip. */
   const [note, setNote] = createSignal<string | null>(null);
+  /** True once the state has been read for this wallet. */
+  const [loaded, setLoaded] = createSignal(false);
 
   let triggerRef: HTMLButtonElement | undefined;
   let dialogRef: HTMLDivElement | undefined;
+  let headingRef: HTMLDivElement | undefined;
+
+  /**
+   * The button that opened the dialog.
+   *
+   * The action button AND the parked fallback button share this ref, so the
+   * focus target still exists after the state flips (running to paused, or
+   * running to parked) and the dialog can hand focus back to it.
+   */
+  const setTrigger = (el?: HTMLButtonElement) => {
+    if (el) triggerRef = el;
+  };
 
   // The owner gate: a non-owner never sees the control.
   const owner = () => props.access?.owner === true;
@@ -130,16 +145,53 @@ export default function WalletIntentControl(props: WalletIntentControlProps): JS
   };
 
   onMount(() => {
+    // No read before the owner verdict says owner: a non-owner must not fire
+    // owner-only reads at all (S1 of the RET-776-CR review).
+    if (!owner()) return;
+    setLoaded(true);
     void load();
   });
 
-  // Move focus into the dialog when it opens, and back to the trigger when
-  // it closes — the dialog is keyboard-reachable end to end.
+  // The owner verdict can arrive after the first render (it is an async
+  // resource on the settings page): read the state as soon as it says owner.
   createEffect(() => {
-    if (confirming() && dialogRef) {
-      const first = dialogRef.querySelector<HTMLElement>('button, [href], input, select');
-      (first ?? dialogRef).focus();
+    if (!owner() || loaded()) return;
+    setLoaded(true);
+    void load();
+  });
+
+  /**
+   * Hand focus back to the control that opened the dialog.
+   *
+   * The trigger button still exists after the state flipped, because the
+   * action button and the parked fallback button share the ref. The panel
+   * heading is the last resort.
+   */
+  const returnFocus = () => {
+    if (triggerRef && triggerRef.isConnected && !triggerRef.disabled) {
+      triggerRef.focus();
+      return;
     }
+    headingRef?.focus();
+  };
+
+  // Move focus into the dialog when it opens, and back to the trigger when
+  // it closes. The focus comes back on EVERY close, including the confirm
+  // path (B1 of the RET-776-CR review).
+  let wasConfirming = false;
+  createEffect(() => {
+    const open = confirming();
+    if (open) {
+      wasConfirming = true;
+      if (dialogRef) {
+        const first = dialogRef.querySelector<HTMLElement>('button, [href], input, select');
+        (first ?? dialogRef).focus();
+      }
+      return;
+    }
+    if (!wasConfirming) return;
+    wasConfirming = false;
+    returnFocus();
   });
 
   const onKeyDown = (event: KeyboardEvent) => {
@@ -154,7 +206,7 @@ export default function WalletIntentControl(props: WalletIntentControlProps): JS
   /** Close the dialog and hand focus back to the button that opened it. */
   const closeDialog = () => {
     setConfirming(null);
-    triggerRef?.focus();
+    returnFocus();
   };
 
   /**
@@ -170,6 +222,9 @@ export default function WalletIntentControl(props: WalletIntentControlProps): JS
     try {
       await postWalletIntent(props.walletId, action);
       await load();
+      // The tier-builder pills read their own cache: refresh it, so the pill
+      // never shows a state the owner has just changed (S3).
+      void refreshWalletStates();
       setNote(
         action === 'pause'
           ? 'Pause requested — the state above is what the server reports now.'
@@ -208,7 +263,7 @@ export default function WalletIntentControl(props: WalletIntentControlProps): JS
   return (
     <Show when={owner()}>
       <div class="wc-panel" aria-labelledby={`intent-${props.walletId}`}>
-        <div class="wc-panel__title" id={`intent-${props.walletId}`}>
+        <div class="wc-panel__title" id={`intent-${props.walletId}`} ref={headingRef} tabindex="-1">
           Pause / unpause <span class="sub">owner control · {props.walletName}</span>
         </div>
 
@@ -262,13 +317,14 @@ export default function WalletIntentControl(props: WalletIntentControlProps): JS
                       type="button"
                       disabled
                       aria-describedby={`intent-help-${props.walletId}`}
+                      ref={setTrigger}
                     >
                       Pause / unpause wallet
                     </button>
                   }
                 >
                   <button
-                    ref={triggerRef}
+                    ref={setTrigger}
                     class={action() === 'pause' ? 'btn' : 'btn btn--primary'}
                     type="button"
                     disabled={busy()}
