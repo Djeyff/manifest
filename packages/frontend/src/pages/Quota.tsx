@@ -1,62 +1,98 @@
 import { For, Show, createSignal, onCleanup, onMount } from 'solid-js';
 import { Title } from '@solidjs/meta';
-import { Callout, Kv, Pill, WalletChip } from '../components/wallet-console/Console';
+import { Callout, Pill, WalletChip } from '../components/wallet-console/Console';
 import {
-  PUBLIC_WALLET_ORDER,
+  PUBLIC_CARD_ORDER,
   getPublicQuota,
-  type PublicQuotaWallet,
+  type PublicQuotaFeed,
+  type PublicQuotaWalletV2,
 } from '../services/api/public-quota';
 
 /**
- * Public quota page (ret500-nodupe) — the always-served mirror of the owner
- * console's maths. NO login wall: parked wallets keep their rows, and a dead
- * provider poll degrades to a STALE badge over last-known values, never a
- * blank and never a 404. Owner order 2026-11-22: don't overcomplicate — one
- * progress bar per wallet, week left, used today, allowed today, pace.
+ * Public quota page (ret500-nodupe) — the always-served wallet CARDS.
  *
- * Loading is signal-based (not createResource): a failed fetch must render the
- * shell + an error callout, not throw out of the render tree.
+ * RET-811-A: one card per WALLET (MAIN, BACKUP, MM, GEMINI) — no per-key
+ * rows anywhere on this view. Each card shows three bars (Today, 5 hours,
+ * Week), the day's maths spelled out, today's reserve, the pace chip and the
+ * wallet's own reset clock. NO login wall: parked wallets keep their card,
+ * a dead provider poll degrades to a STALE outline over last-known values.
+ *
+ * Loading is signal-based (not createResource): a failed fetch must render
+ * the shell + an error callout, not throw out of the render tree.
  */
 
-const REFRESH_MS = 30_000;
+const REFRESH_MS = 15 * 60_000;
+const OWNER_TZ = 'America/Santo_Domingo';
 
-type PaceTone = 'fast' | 'slow' | 'on-pace' | 'unknown';
+type Tone = 'ok' | 'warn' | 'bad' | 'flat';
 
-function paceKey(pace: PublicQuotaWallet['pace']): PaceTone {
-  if (pace === 'FAST') return 'fast';
-  if (pace === 'SLOW') return 'slow';
-  if (pace === 'ON_PACE') return 'on-pace';
-  return 'unknown';
+/** The owner's zone (AST) — every time on this page is local to the owner. */
+function fmtLocal(iso: string | null | undefined, withDate = false): string {
+  if (!iso) return '--';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '--';
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: OWNER_TZ,
+    hour: 'numeric',
+    minute: '2-digit',
+    ...(withDate ? { weekday: 'short', month: 'short', day: 'numeric' } : {}),
+  }).format(d);
 }
 
-function paceLabel(pace: PublicQuotaWallet['pace']): string {
+function fmtLocalTime(iso: string | null | undefined): string {
+  return fmtLocal(iso, false);
+}
+
+function pct(value: number | null | undefined): string {
+  return value === null || value === undefined ? '--' : `${value.toFixed(1)}%`;
+}
+
+/** The pace chip label (the owner reads ON PACE, not ON_PACE). */
+function paceLabel(pace: PublicQuotaWalletV2['pace']): string {
   if (pace === 'FAST') return 'FAST';
   if (pace === 'SLOW') return 'SLOW';
   if (pace === 'ON_PACE') return 'ON PACE';
   return 'PACE UNKNOWN';
 }
 
-function pct(value: number | null): string {
-  return value === null ? '--' : `${value.toFixed(1)}%`;
+/**
+ * Colour by what is LEFT (never by what is used): 30%+ green, 10-30 amber,
+ * under 10 red. A parked wallet is always grey.
+ */
+function toneByLeft(leftPct: number | null, parked: boolean): Tone {
+  if (parked) return 'flat';
+  if (leftPct === null) return 'flat';
+  if (leftPct >= 30) return 'ok';
+  if (leftPct >= 10) return 'warn';
+  return 'bad';
 }
 
-function fmtUtc(iso: string | null | undefined): string {
-  if (!iso) return '--';
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? '--' : d.toUTCString();
+function toneClass(tone: Tone): string {
+  return `pq-bar--${tone}`;
+}
+
+/** The axis a bar is drawn on: 0..100% of the bar's own window. */
+function axisMax(used: number | null, allowed: number | null): number {
+  const candidates = [used ?? 0, allowed ?? 0].filter((v) => v > 0);
+  if (candidates.length === 0) return 100;
+  return Math.max(...candidates) * 1.25;
 }
 
 export default function Quota() {
-  const [feed, setFeed] = createSignal<Awaited<ReturnType<typeof getPublicQuota>> | null>(null);
+  const [feed, setFeed] = createSignal<PublicQuotaFeed | null>(null);
   const [error, setError] = createSignal<string | null>(null);
+  const [refreshing, setRefreshing] = createSignal(false);
 
-  const load = async () => {
+  const load = async (manual = false) => {
+    if (manual) setRefreshing(true);
     try {
       const data = await getPublicQuota();
       setFeed(data);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (manual) setRefreshing(false);
     }
   };
 
@@ -66,31 +102,89 @@ export default function Quota() {
     onCleanup(() => clearInterval(timer));
   });
 
-  /** Bar fill: used-today vs allowed-today, clamped — the mnfs progress mirror. */
-  const usedOf = (w: PublicQuotaWallet): number => {
-    if (w.allowed_today_pct === null || w.allowed_today_pct <= 0) return 0;
-    if (w.used_today_pct === null) return 0;
-    return Math.max(0, Math.min(100, (w.used_today_pct / w.allowed_today_pct) * 100));
+  /**
+   * The cards to render. The v2 feed carries them; if an OLD backend answers
+   * (no `wallets_v2`) the page still renders the three known wallets from
+   * the v1 map instead of blanking.
+   */
+  const cards = (): PublicQuotaWalletV2[] => {
+    const data = feed();
+    if (!data) return [];
+    if (data.wallets_v2?.length) {
+      return PUBLIC_CARD_ORDER.map((name) => data.wallets_v2!.find((c) => c.name === name)).filter(
+        (c): c is PublicQuotaWalletV2 => Boolean(c),
+      );
+    }
+    const legacy = (['MAIN', 'BACKUP', 'MM'] as const)
+      .map((name) => data.wallets[name])
+      .filter((w): w is NonNullable<typeof w> => Boolean(w))
+      .map<PublicQuotaWalletV2>((w) => ({
+        name: w.name,
+        plan_name: planOf(w.name),
+        source: w.source,
+        used_today_pct: w.used_today_pct,
+        allowed_today_pct: w.allowed_today_pct,
+        base_pct: w.formula.base_pct,
+        reserve_today_pct: w.formula.reserve_pct,
+        rollover_pct: w.formula.rollover_pool_pct,
+        day_resets_at: w.week_reset_at ?? null,
+        five_h_used_pct: w.five_h_pct_left === null ? null : 100 - w.five_h_pct_left,
+        five_h_resets_at: w.five_h_reset_at,
+        five_h_rule: 'min-across-wallet-keys',
+        weekly_used_pct: w.weekly_spent_pct,
+        weekly_pct_left: w.weekly_pct_left,
+        weekly_resets_at: w.weekly_reset_at ?? w.week_reset_at ?? null,
+        pace: w.pace,
+        parked: w.parked,
+        stale: w.stale,
+        polled_at: w.polled_at,
+        limit_exposed: true,
+        counter: null,
+        note: w.note,
+      }));
+    return legacy;
   };
 
-  const formulaText = (w: PublicQuotaWallet): string | null => {
-    const f = w.formula;
-    if (f.base_pct === null || f.reserve_pct === null || f.rollover_pool_pct === null) return null;
-    return `${f.base_pct.toFixed(1)}% base + ${f.reserve_pct.toFixed(1)}% reserve + ${f.rollover_pool_pct.toFixed(
-      1,
-    )}% rollover = ${pct(f.allowed_today_pct)} allowed today`;
+  /** Today's caption: the maths, the locked reserve and the day reset. */
+  const todayCaption = (c: PublicQuotaWalletV2): string => {
+    const parts: string[] = [];
+    if (c.base_pct !== null) parts.push(`${c.base_pct.toFixed(1)}% base`);
+    if (c.reserve_today_pct !== null) parts.push(`${c.reserve_today_pct.toFixed(1)}% reserve`);
+    if (c.rollover_pct !== null) parts.push(`${c.rollover_pct.toFixed(1)}% rollover`);
+    const sum = parts.length ? `${parts.join(' + ')} = ` : '';
+    const allowed = c.allowed_today_pct === null ? '--' : `${c.allowed_today_pct.toFixed(1)}%`;
+    const reserve =
+      c.reserve_today_pct === null
+        ? ''
+        : ` - reserve today ${c.reserve_today_pct.toFixed(1)}% (locked)`;
+    const reset = c.day_resets_at ? ` - day resets ${fmtLocalTime(c.day_resets_at)}` : '';
+    return `${sum}allowed ${allowed}${reserve}${reset}`;
+  };
+
+  /** The plan chip shown on a card. */
+  const planOf = (name: string): string => {
+    if (name === 'MAIN') return 'GLM Coding Max';
+    if (name === 'BACKUP') return 'GLM Coding Pro';
+    if (name === 'MM') return 'MiniMax token plan';
+    return name;
   };
 
   /**
-   * The wallet's OWN ration day — every wallet runs its own day clock, so the
-   * owner sees which day each wallet is on (day N of 7) and when that day
-   * resets. The numbers come from the governor's published decision, never
-   * from the browser.
+   * The status chip(s): PARKED / STALE / pace.
+   *
+   * A parked AND stale wallet shows both chips — parking and staleness are
+   * different facts and the owner needs to see each.
    */
-  const dayText = (w: PublicQuotaWallet): string => {
-    if (w.day_number == null) return 'not published';
-    const start = w.day_start_utc ? ` · day starts ${w.day_start_utc}Z` : '';
-    return `day ${w.day_number}/7${start}`;
+  const statusChips = (
+    c: PublicQuotaWalletV2,
+  ): Array<{ label: string; tone: 'drain' | 'warn' | 'ok' }> => {
+    const chips: Array<{ label: string; tone: 'drain' | 'warn' | 'ok' }> = [];
+    if (c.parked) chips.push({ label: 'PARKED', tone: 'drain' });
+    if (c.stale) chips.push({ label: 'STALE', tone: 'warn' });
+    if (c.pace === 'FAST') chips.push({ label: 'FAST', tone: 'warn' });
+    else if (c.pace === 'SLOW') chips.push({ label: 'SLOW', tone: 'ok' });
+    else if (c.pace === 'ON_PACE') chips.push({ label: 'ON PACE', tone: 'ok' });
+    return chips;
   };
 
   return (
@@ -98,23 +192,25 @@ export default function Quota() {
       <Title>Quota · Manifest</Title>
       <div class="wc-page-header pq-page">
         <div>
-          <h1>Quota</h1>
+          <h1>Retena quota</h1>
           <div class="wc-breadcrumb">
-            Always served · wallets MAIN / MM / BACKUP · parked wallets stay visible
+            <Show when={feed()?.polled_at} fallback="updated -- - auto every 15 min">
+              updated {fmtLocalTime(feed()!.polled_at)} - auto every 15 min
+            </Show>
           </div>
         </div>
         <div class="wc-header-controls">
-          <Show when={feed()?.stale === true}>
-            <span class="wc-pill wc-pill--warn" role="status">
-              <span class="wc-pill__dot" aria-hidden="true" />
-              STALE
-            </span>
-          </Show>
-          <span class="wc-note pq-tick">
-            <Show when={feed()?.tick_at} fallback="governor tick: not published">
-              governor tick {fmtUtc(feed()!.tick_at)}
-            </Show>
-          </span>
+          <a class="pq-btn" href="/wallets/settings" aria-label="Open the wallet console settings">
+            Settings
+          </a>
+          <button
+            type="button"
+            class="pq-btn pq-btn--primary"
+            disabled={refreshing()}
+            onClick={() => void load(true)}
+          >
+            {refreshing() ? 'Refreshing…' : 'Refresh'}
+          </button>
         </div>
       </div>
 
@@ -145,116 +241,185 @@ export default function Quota() {
                 </Callout>
               </Show>
 
-              <For each={PUBLIC_WALLET_ORDER.map((name) => data().wallets[name]).filter(Boolean)}>
-                {(wallet) => (
-                  <section
-                    class="wc-progress-block"
-                    data-wallet={wallet.name}
-                    aria-label={`${wallet.display_name} quota`}
-                  >
-                    <div class="wc-progress-block__head">
-                      <div>
-                        <div class="wc-lb-card__name">
-                          <WalletChip tone={wallet.color ?? 'indigo'}>
-                            {wallet.display_name}
-                          </WalletChip>
-                        </div>
-                        <div class="wc-note pq-source">{wallet.source.replace(/-/g, ' ')}</div>
-                      </div>
-                      <div class="wc-progress-block__badges">
-                        <Show when={wallet.parked}>
-                          <Pill tone="drain">PARKED</Pill>
-                        </Show>
-                        <Show when={wallet.halted && !wallet.parked}>
-                          <Pill tone="danger">HALTED</Pill>
-                        </Show>
-                        <Show when={wallet.stale}>
-                          <Pill tone="warn">STALE</Pill>
-                        </Show>
-                        <span class={`wc-pace wc-pace--${paceKey(wallet.pace)}`}>
-                          {paceLabel(wallet.pace)}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div class="wc-meter-block">
-                      <div class="wc-meter-row">
-                        <span class="wc-meter-row__label">Today used vs allowed today</span>
-                        <span class="wc-meter-row__value">
-                          {pct(wallet.used_today_pct)} of {pct(wallet.allowed_today_pct)}
-                        </span>
-                      </div>
-                      <Show when={formulaText(wallet)}>
-                        {(text) => <div class="pq-formula">{text()}</div>}
-                      </Show>
-                      <div
-                        class={`wc-meter${paceKey(wallet.pace) === 'fast' ? ' wc-meter--warn' : ''}`}
-                        style={{ '--wc-meter-value': `${usedOf(wallet)}%` }}
-                        role="img"
-                        aria-label={`${wallet.display_name}: ${pct(wallet.used_today_pct)} used of ${pct(
-                          wallet.allowed_today_pct,
-                        )} allowed today, ${pct(wallet.weekly_pct_left)} of the week left, pace ${paceLabel(
-                          wallet.pace,
-                        )}${wallet.parked ? ', parked' : ''}.`}
+              <div class="pq-cards">
+                <For each={cards()}>
+                  {(card) => {
+                    const todayMax = () => axisMax(card.used_today_pct, card.allowed_today_pct);
+                    const todayLeft = () =>
+                      card.allowed_today_pct === null || card.used_today_pct === null
+                        ? null
+                        : Math.max(0, card.allowed_today_pct - card.used_today_pct);
+                    const fiveHLeft = () =>
+                      card.five_h_used_pct === null
+                        ? null
+                        : Math.max(0, 100 - card.five_h_used_pct);
+                    const weekLeft = () => card.weekly_pct_left;
+                    return (
+                      <section
+                        class={`pq-card${card.stale ? ' pq-card--stale' : ''}${
+                          card.parked ? ' pq-card--parked' : ''
+                        }`}
+                        data-wallet={card.name}
+                        aria-label={`${card.name} quota`}
                       >
-                        <div class="wc-meter__fill" />
-                      </div>
-                      <div class="wc-legend">
-                        <span class="wc-legend__item">
-                          week left <b>{pct(wallet.weekly_pct_left)}</b>
-                        </span>
-                        <span class="wc-legend__item">
-                          used today <b>{pct(wallet.used_today_pct)}</b>
-                        </span>
-                        <span class="wc-legend__item">
-                          allowed today <b>{pct(wallet.allowed_today_pct)}</b>
-                        </span>
-                      </div>
-                    </div>
+                        <header class="pq-card__head">
+                          <div class="pq-card__id">
+                            <WalletChip
+                              tone={
+                                card.name === 'MAIN'
+                                  ? 'main'
+                                  : card.name === 'MM'
+                                    ? 'mm'
+                                    : card.name === 'BACKUP'
+                                      ? 'backup'
+                                      : 'gemini'
+                              }
+                            >
+                              {card.name}
+                            </WalletChip>
+                            <span class="pq-card__plan">{card.plan_name}</span>
+                          </div>
+                          <div class="pq-card__chips">
+                            <For each={statusChips(card)}>
+                              {(c) => <Pill tone={c.tone}>{c.label}</Pill>}
+                            </For>
+                          </div>
+                        </header>
 
-                    <div class="pq-split">
-                      <section class="wc-panel">
-                        <div class="wc-panel__title">
-                          Pace <span class="sub">burn vs even spread to the next window</span>
-                        </div>
-                        <Kv k="Pace status" v={paceLabel(wallet.pace)} />
-                        <Kv
-                          k="Burn rate"
-                          v={
-                            wallet.pace_pct_per_h === null
-                              ? 'not published'
-                              : `${wallet.pace_pct_per_h.toFixed(2)}% / h`
+                        <Show
+                          when={card.limit_exposed !== false}
+                          fallback={
+                            <div class="pq-card__counter">
+                              <div class="pq-card__counter-title">Our request counter</div>
+                              <div class="pq-card__counter-grid">
+                                <span>
+                                  today <b>{card.counter?.today ?? '--'}</b>
+                                </span>
+                                <span>
+                                  5h <b>{card.counter?.five_h ?? '--'}</b>
+                                </span>
+                                <span>
+                                  week <b>{card.counter?.week ?? '--'}</b>
+                                </span>
+                              </div>
+                              <Show when={card.note}>
+                                <div class="wc-note">{card.note}</div>
+                              </Show>
+                            </div>
                           }
-                        />
-                        <Kv k="Projection" v={wallet.projection ?? 'not published'} />
-                        <Kv
-                          k="Week left"
-                          v={
-                            wallet.weekly_spent_pct === null
-                              ? pct(wallet.weekly_pct_left)
-                              : `${pct(wallet.weekly_pct_left)} (${wallet.weekly_spent_pct.toFixed(1)}% spent)`
-                          }
-                        />
-                      </section>
-                      <section class="wc-panel">
-                        <div class="wc-panel__title">
-                          Windows <span class="sub">provider-own resets</span>
-                        </div>
-                        <Kv k="5h left" v={pct(wallet.five_h_pct_left)} />
-                        <Kv k="5h resets" v={fmtUtc(wallet.five_h_reset_at)} />
-                        <Kv k="Week resets" v={fmtUtc(wallet.weekly_reset_at)} />
-                        <Kv k="Own day" v={dayText(wallet)} />
-                        <Kv k="Own week reset" v={fmtUtc(wallet.week_reset_at)} />
-                        <Kv k="Read at" v={fmtUtc(wallet.polled_at)} />
-                      </section>
-                    </div>
+                        >
+                          {/* 1 — Today: used % with a tick at allowed %. */}
+                          <div class="pq-bar">
+                            <div class="pq-bar__row">
+                              <span class="pq-bar__label">Today</span>
+                              <span class="pq-bar__value">
+                                {pct(card.used_today_pct)} used · {pct(todayLeft())} left
+                              </span>
+                            </div>
+                            <div
+                              class={`pq-bar__track ${toneClass(toneByLeft(todayLeft(), card.parked))}`}
+                              role="img"
+                              aria-label={`${card.name}: today ${pct(card.used_today_pct)} used, allowed ${pct(
+                                card.allowed_today_pct,
+                              )}, ${pct(todayLeft())} left of today.`}
+                            >
+                              <div
+                                class="pq-bar__fill"
+                                style={{
+                                  width: `${Math.min(
+                                    100,
+                                    ((card.used_today_pct ?? 0) / todayMax()) * 100,
+                                  )}%`,
+                                }}
+                              />
+                              <Show when={card.allowed_today_pct !== null}>
+                                <div
+                                  class="pq-bar__tick"
+                                  style={{
+                                    left: `${Math.min(
+                                      100,
+                                      (card.allowed_today_pct! / todayMax()) * 100,
+                                    )}%`,
+                                  }}
+                                />
+                              </Show>
+                            </div>
+                            <div class="pq-bar__caption">{todayCaption(card)}</div>
+                          </div>
 
-                    <Show when={wallet.note}>
-                      <Callout tone="warn">{wallet.note}</Callout>
-                    </Show>
-                  </section>
-                )}
-              </For>
+                          {/* 2 — 5 hours. */}
+                          <div class="pq-bar">
+                            <div class="pq-bar__row">
+                              <span class="pq-bar__label">5 hours</span>
+                              <span class="pq-bar__value">
+                                {pct(card.five_h_used_pct)} used · {pct(fiveHLeft())} left
+                              </span>
+                            </div>
+                            <div
+                              class={`pq-bar__track ${toneClass(toneByLeft(fiveHLeft(), card.parked))}`}
+                              role="img"
+                              aria-label={`${card.name}: 5 hours ${pct(card.five_h_used_pct)} used, ${pct(
+                                fiveHLeft(),
+                              )} left.`}
+                            >
+                              <div
+                                class="pq-bar__fill"
+                                style={{ width: `${Math.min(100, card.five_h_used_pct ?? 0)}%` }}
+                              />
+                            </div>
+                            <div class="pq-bar__caption">
+                              {card.five_h_resets_at
+                                ? `resets ${fmtLocalTime(card.five_h_resets_at)}`
+                                : 'reset not published'}
+                            </div>
+                          </div>
+
+                          {/* 3 — Week. */}
+                          <div class="pq-bar">
+                            <div class="pq-bar__row">
+                              <span class="pq-bar__label">Week</span>
+                              <span class="pq-bar__value">
+                                {pct(card.weekly_used_pct)} used · {pct(weekLeft())} left
+                              </span>
+                            </div>
+                            <div
+                              class={`pq-bar__track ${toneClass(toneByLeft(weekLeft(), card.parked))}`}
+                              role="img"
+                              aria-label={`${card.name}: week ${pct(card.weekly_used_pct)} used, ${pct(
+                                weekLeft(),
+                              )} left.`}
+                            >
+                              <div
+                                class="pq-bar__fill"
+                                style={{ width: `${Math.min(100, card.weekly_used_pct ?? 0)}%` }}
+                              />
+                            </div>
+                            <div class="pq-bar__caption">
+                              {card.weekly_resets_at
+                                ? `resets ${fmtLocal(card.weekly_resets_at, true)}`
+                                : 'reset not published'}
+                            </div>
+                          </div>
+
+                          <Show when={card.stale}>
+                            <div class="pq-card__stale">
+                              last update {fmtLocalTime(card.polled_at)}
+                            </div>
+                          </Show>
+                        </Show>
+
+                        <Show when={card.note && card.limit_exposed !== false}>
+                          <div class="wc-note">{card.note}</div>
+                        </Show>
+                      </section>
+                    );
+                  }}
+                </For>
+              </div>
+
+              <footer class="pq-footer">
+                Public keyless feed - auto-refresh 15 min - no accounts or tokens on device
+              </footer>
             </>
           )}
         </Show>

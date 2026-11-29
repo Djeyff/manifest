@@ -45,6 +45,18 @@ export interface RationDecision {
   base_pct?: number;
   rollover_pool_pct?: number;
   floor_pct?: number;
+  /** ISO instant the NEXT ration day unlocks (the wallet's own day anchor). */
+  day_unlocks_at_iso?: string | null;
+  /** ISO instant of the wallet's own week anchor. */
+  day_anchor_iso?: string | null;
+  /** Cumulative locked reserve (display only). */
+  reserve_locked_total_pct?: number | null;
+  /** Reserve unlocked for THIS day (additive when > 0). */
+  reserve_unlocked_pct?: number | null;
+  /** Provider-own week spend percentage (the counter side of the cross-check). */
+  spent_week_pct_counter?: number | null;
+  /** Provider-seeded rollover (the seed, not the ledger-chain carry). */
+  rollover_seed_pct?: number | null;
   drain_day?: boolean;
   drain_window?: boolean;
   day_index?: number;
@@ -173,9 +185,10 @@ export function readRationState(path: string = rationStatePath()): RationState {
   const enforce_tick =
     tickRaw && typeof tickRaw === 'object'
       ? {
-          at: typeof (tickRaw as Record<string, unknown>)['at'] === 'string'
-            ? ((tickRaw as Record<string, unknown>)['at'] as string)
-            : null,
+          at:
+            typeof (tickRaw as Record<string, unknown>)['at'] === 'string'
+              ? ((tickRaw as Record<string, unknown>)['at'] as string)
+              : null,
           source:
             typeof (tickRaw as Record<string, unknown>)['source'] === 'string'
               ? ((tickRaw as Record<string, unknown>)['source'] as string)
@@ -202,7 +215,9 @@ export function readRationState(path: string = rationStatePath()): RationState {
     account_by_key,
     week_start: asNumber(lastStatus['week_start']),
     day_start_utc:
-      typeof lastStatus['day_start_utc'] === 'string' ? (lastStatus['day_start_utc'] as string) : null,
+      typeof lastStatus['day_start_utc'] === 'string'
+        ? (lastStatus['day_start_utc'] as string)
+        : null,
     day_epoch: asNumber(rollover?.day_epoch),
     rollover,
     enforce_tick,

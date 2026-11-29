@@ -51,6 +51,9 @@ function writeRationFile(): string {
             reserve_pct: 0.4,
             rollover_pool_pct: 4.0,
             floor_pct: 71.6,
+            // The wallet's OWN day anchor (MAIN runs 23:13Z).
+            day_unlocks_at_iso: '2026-11-23T23:13:10.000Z',
+            day_anchor_iso: '2026-11-27T23:13:10.000Z',
           },
         },
         minimax: {
@@ -302,5 +305,76 @@ describe('PublicQuotaService (ret500-nodupe)', () => {
     expect(existsSync(lastKnownPath)).toBe(true);
     const saved = JSON.parse(readFileSync(lastKnownPath, 'utf8'));
     expect(Object.keys(saved.wallets)).toEqual(expect.arrayContaining(['MAIN', 'MM']));
+  });
+
+  /**
+   * RET-811-A — the v2 card feed.
+   */
+  describe('wallets_v2 (RET-811-A)', () => {
+    it('serves the four wallet cards in the owner order with the day maths spelled out', async () => {
+      process.env.MANIFEST_GEMINI_LEDGER_FILE = join(rationDir, 'no-such-ledger.csv');
+      const repos = makeRepos();
+      const feed = await makeService(
+        makeQuota(
+          snapshot(
+            {
+              RCR: { weekly_pct_left: 71.6 },
+              CCR: { weekly_pct_left: 75 },
+              'RCR MM': { weekly_pct_left: 90 },
+            },
+            NOW.toISOString(),
+          ),
+        ),
+        repos,
+      ).feed();
+
+      expect(feed.wallets_v2.map((c) => c.name)).toEqual(['MAIN', 'BACKUP', 'MM', 'GEMINI']);
+      const main = feed.wallets_v2[0];
+      expect(main.plan_name).toBe('GLM Coding Max');
+      expect(main.base_pct).toBe(10);
+      expect(main.reserve_today_pct).toBeCloseTo(0.4, 6);
+      expect(main.rollover_pct).toBe(4);
+      expect(main.allowed_today_pct).toBeCloseTo(14.4, 6);
+      expect(main.used_today_pct).toBeCloseTo(14.4, 6);
+      // The wallet's OWN day anchor, not a feed-level clock.
+      expect(main.day_resets_at).toBe('2026-11-23T23:13:10.000Z');
+      // 5h window: used = 100 - headroom, with the rule stated in the feed.
+      expect(main.five_h_used_pct).toBeCloseTo(40, 6);
+      expect(main.five_h_rule).toContain('min-across-wallet-keys');
+      expect(main.five_h_resets_at).not.toBeUndefined();
+      // Weekly window: used + left = 100.
+      expect(main.weekly_used_pct).toBeCloseTo(28.4, 6);
+      expect(main.weekly_pct_left).toBeCloseTo(71.6, 6);
+      expect(main.pace).not.toBeNull();
+      expect(main.limit_exposed).toBe(true);
+    });
+
+    it('GEMINI never carries an invented percentage — it serves our counter or says so', async () => {
+      process.env.MANIFEST_GEMINI_LEDGER_FILE = join(rationDir, 'no-such-ledger.csv');
+      const feed = await makeService(makeQuota(snapshot({}, null), true), makeRepos()).feed();
+      const gemini = feed.wallets_v2.find((c) => c.name === 'GEMINI');
+      expect(gemini).toBeDefined();
+      expect(gemini!.source).toBe('google-ai-pro');
+      expect(gemini!.limit_exposed).toBe(false);
+      expect(gemini!.used_today_pct).toBeNull();
+      expect(gemini!.allowed_today_pct).toBeNull();
+      expect(gemini!.weekly_used_pct).toBeNull();
+      expect(gemini!.counter).toBeNull();
+      expect(gemini!.stale).toBe(true);
+      expect(gemini!.note).toContain('unreadable');
+    });
+
+    it('the v1 wallet map is untouched by the v2 cards', async () => {
+      process.env.MANIFEST_GEMINI_LEDGER_FILE = join(rationDir, 'no-such-ledger.csv');
+      const feed = await makeService(
+        makeQuota(snapshot({ RCR: { weekly_pct_left: 71.6 } }, NOW.toISOString())),
+        makeRepos(),
+      ).feed();
+      expect(Object.keys(feed.wallets).sort()).toEqual(['BACKUP', 'MAIN', 'MM']);
+      // v1 keys still byte-compatible: same fields, same values.
+      expect(feed.wallets.MAIN.allowed_today_pct).toBeCloseTo(14.4, 6);
+      expect(feed.wallets.MAIN.formula.base_pct).toBe(10);
+      expect(feed).toHaveProperty('tick_at');
+    });
   });
 });
