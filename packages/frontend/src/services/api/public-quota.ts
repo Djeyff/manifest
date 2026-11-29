@@ -6,6 +6,10 @@
  * (the owner's local quota app and the public /quota page both read it).
  * The backend answers 200 with last-known values + `stale: true` when a
  * poll fails — reading quota never depends on key active-state.
+ *
+ * RET-811-A: `wallets_v2` is the additive card feed (one entry per WALLET:
+ * MAIN, BACKUP, MM, GEMINI) with the day maths spelled out. The v1
+ * `wallets` map is untouched and still byte-compatible.
  */
 
 export type PublicQuotaPace = 'ON_PACE' | 'SLOW' | 'FAST' | null;
@@ -43,6 +47,7 @@ export interface PublicQuotaWallet {
   week_reset_at?: string | null;
   /** The governor's ration model label, verbatim. */
   ration_model?: string | null;
+  /** Pace vs even spread + projection (server-computed, never client maths). */
   pace: PublicQuotaPace;
   pace_pct_per_h: number | null;
   projected_end_pct: number | null;
@@ -56,8 +61,36 @@ export interface PublicQuotaWallet {
   color: string | null;
 }
 
+/** RET-811-A — one wallet card of the v2 feed. */
+export interface PublicQuotaWalletV2 {
+  name: string;
+  plan_name: string;
+  source: string;
+  used_today_pct: number | null;
+  allowed_today_pct: number | null;
+  base_pct: number | null;
+  reserve_today_pct: number | null;
+  rollover_pct: number | null;
+  day_resets_at: string | null;
+  five_h_used_pct: number | null;
+  five_h_resets_at: string | null;
+  five_h_rule: string;
+  weekly_used_pct: number | null;
+  weekly_pct_left: number | null;
+  weekly_resets_at: string | null;
+  pace: PublicQuotaPace;
+  parked: boolean;
+  stale: boolean;
+  polled_at: string | null;
+  limit_exposed: boolean;
+  counter: { today: number; five_h: number; week: number } | null;
+  note: string | null;
+}
+
 export interface PublicQuotaFeed {
   wallets: Record<'MAIN' | 'MM' | 'BACKUP', PublicQuotaWallet>;
+  /** RET-811-A — the four wallet cards, in the owner's order. */
+  wallets_v2?: PublicQuotaWalletV2[];
   tick_at: string | null;
   generated_at: string;
   stale: boolean;
@@ -76,3 +109,6 @@ export async function getPublicQuota(): Promise<PublicQuotaFeed> {
 }
 
 export const PUBLIC_WALLET_ORDER = ['MAIN', 'MM', 'BACKUP'] as const;
+
+/** RET-811-A — the card order the owner asked for. */
+export const PUBLIC_CARD_ORDER = ['MAIN', 'BACKUP', 'MM', 'GEMINI'] as const;

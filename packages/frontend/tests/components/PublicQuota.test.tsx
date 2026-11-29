@@ -1,14 +1,115 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, cleanup, waitFor } from '@solidjs/testing-library';
 import { MetaProvider } from '@solidjs/meta';
-import Quota from '../../src/pages/Quota';
-import type { PublicQuotaFeed } from '../../src/services/api/public-quota';
+import Quota, { toneByLeft } from '../../src/pages/Quota';
+import type { PublicQuotaFeed, PublicQuotaWalletV2 } from '../../src/services/api/public-quota';
 
 /**
- * The public /quota page always shows three wallet rows — parked wallets keep
- * their numbers, a stale feed shows the STALE badge, and the mobile-width
- * layout is a single column (one .pq-page grid, no sidebar dependency).
+ * RET-811-A — the public /quota WALLET CARDS.
+ *
+ * One card per wallet (MAIN, BACKUP, MM, GEMINI), three bars each, the day
+ * maths spelled out, and the Gemini card served from OUR counter (never an
+ * invented percentage). No per-key rows anywhere on the main view.
  */
+
+const CARDS: PublicQuotaWalletV2[] = [
+  {
+    name: 'MAIN',
+    plan_name: 'GLM Coding Max',
+    source: 'zai-coding-plan',
+    used_today_pct: 14.4,
+    allowed_today_pct: 14.4,
+    base_pct: 10,
+    reserve_today_pct: 0.4,
+    rollover_pct: 4,
+    day_resets_at: '2026-11-22T23:13:10.000Z',
+    five_h_used_pct: 40,
+    five_h_resets_at: '2026-11-22T20:10:00.000Z',
+    five_h_rule: 'min-across-wallet-keys (lowest 5h headroom wins; unread keys excluded)',
+    weekly_used_pct: 28.4,
+    weekly_pct_left: 71.6,
+    weekly_resets_at: '2026-11-27T23:13:10.000Z',
+    pace: 'ON_PACE',
+    parked: false,
+    stale: false,
+    polled_at: '2026-11-22T14:00:00.000Z',
+    limit_exposed: true,
+    counter: null,
+    note: null,
+  },
+  {
+    name: 'BACKUP',
+    plan_name: 'GLM Coding Pro',
+    source: 'zai-coding-plan',
+    used_today_pct: 6.9,
+    allowed_today_pct: 14.2,
+    base_pct: 10,
+    reserve_today_pct: 0.2,
+    rollover_pct: 4,
+    day_resets_at: '2026-11-22T22:44:13.000Z',
+    five_h_used_pct: 60,
+    five_h_resets_at: '2026-11-22T20:10:00.000Z',
+    five_h_rule: 'min-across-wallet-keys (lowest 5h headroom wins; unread keys excluded)',
+    weekly_used_pct: 83,
+    weekly_pct_left: 17,
+    weekly_resets_at: '2026-11-27T22:44:13.000Z',
+    pace: 'FAST',
+    parked: false,
+    stale: false,
+    polled_at: '2026-11-22T14:00:00.000Z',
+    limit_exposed: true,
+    counter: null,
+    note: null,
+  },
+  {
+    name: 'MM',
+    plan_name: 'MiniMax token plan',
+    source: 'minimax-token-plan',
+    used_today_pct: 5.1,
+    allowed_today_pct: 11.5,
+    base_pct: 10,
+    reserve_today_pct: 0.5,
+    rollover_pct: 1,
+    day_resets_at: '2026-11-23T12:06:01.000Z',
+    five_h_used_pct: null,
+    five_h_resets_at: null,
+    five_h_rule: 'min-across-wallet-keys (lowest 5h headroom wins; unread keys excluded)',
+    weekly_used_pct: 9,
+    weekly_pct_left: 91,
+    weekly_resets_at: '2026-12-06T12:06:01.000Z',
+    pace: 'SLOW',
+    parked: true,
+    stale: true,
+    polled_at: '2026-11-22T13:00:00.000Z',
+    limit_exposed: true,
+    counter: null,
+    note: null,
+  },
+  {
+    name: 'GEMINI',
+    plan_name: 'Google AI Pro $20',
+    source: 'google-ai-pro',
+    used_today_pct: null,
+    allowed_today_pct: null,
+    base_pct: null,
+    reserve_today_pct: null,
+    rollover_pct: null,
+    day_resets_at: null,
+    five_h_used_pct: null,
+    five_h_resets_at: null,
+    five_h_rule: 'counter-only (no provider quota window exposed)',
+    weekly_used_pct: null,
+    weekly_pct_left: null,
+    weekly_resets_at: null,
+    pace: null,
+    parked: false,
+    stale: false,
+    polled_at: '2026-11-22T14:00:00.000Z',
+    limit_exposed: false,
+    counter: { today: 12, five_h: 4, week: 45 },
+    note: 'Google AI Pro exposes no quota percentage here — showing our own request counter',
+  },
+];
 
 const FEED: PublicQuotaFeed = {
   wallets: {
@@ -114,6 +215,7 @@ const FEED: PublicQuotaFeed = {
       color: 'sky',
     },
   },
+  wallets_v2: CARDS,
   tick_at: '2026-11-22T18:00:00.000Z',
   generated_at: '2026-11-22T14:00:05.000Z',
   stale: true,
@@ -127,146 +229,288 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('Quota (ret500-nodupe public page)', () => {
-  it('renders all three wallet rows with the day maths and pace — parked MM stays visible', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => ({
+function stubFeed(feed: PublicQuotaFeed) {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => ({
       ok: true,
-      json: async () => FEED,
-    })));
+      json: async () => feed,
+    })),
+  );
+}
 
+describe('Quota cards (RET-811-A)', () => {
+  it('renders one card per wallet in the owner order: MAIN, BACKUP, MM, GEMINI', async () => {
+    stubFeed(FEED);
     render(() => (
       <MetaProvider>
         <Quota />
       </MetaProvider>
     ));
 
-    // The feed loads async — wait for the rows, not the shell.
     await waitFor(() => expect(screen.getByText('MAIN')).toBeTruthy());
 
-    // Every wallet row is present — parked ≠ hidden.
-    expect(screen.getByText('MM')).toBeTruthy();
-    expect(screen.getByText('BACKUP')).toBeTruthy();
-
-    // Parked badge on MM, never blanking its numbers.
-    expect(screen.getByText('PARKED')).toBeTruthy();
-    expect(screen.getByText('5.1%')).toBeTruthy();
-    expect(screen.getByText('11.5%')).toBeTruthy();
-
-    // Formula strip is the interface: 10 + 0.4 + 4 = 14.4 on MAIN.
-    const mainStrip = document.querySelector('section[data-wallet="MAIN"] .pq-formula');
-    expect(mainStrip?.textContent).toBe(
-      '10.0% base + 0.4% reserve + 4.0% rollover = 14.4% allowed today',
-    );
-
-    // Pace statuses render for all three wallets (badge + pace panel each).
-    expect(screen.getAllByText('ON PACE').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('SLOW').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('FAST').length).toBeGreaterThan(0);
-
-    // Stale drill visible at the page level (feed.stale) and on the MM row.
-    expect(screen.getAllByText('STALE').length).toBeGreaterThan(0);
-
-    // Accessible meter per wallet with the full reading.
-    const mmMeter = screen.getByLabelText(/MM: 5.1% used of 11.5% allowed today/);
-    expect(mmMeter.getAttribute('aria-label')).toContain('pace SLOW');
-    expect(mmMeter.getAttribute('aria-label')).toContain('parked');
-
-    // The mmfs-progress mirror: bar + week left + used + allowed + pace per row.
-    const rows = document.querySelectorAll('section[data-wallet]');
-    expect(rows.length).toBe(3);
-    for (const row of rows) {
-      expect(row.querySelector('.wc-meter')).toBeTruthy();
-      expect(row.querySelector('.wc-pace')).toBeTruthy();
-      expect(row.textContent).toContain('week left');
-      expect(row.textContent).toContain('used today');
-      expect(row.textContent).toContain('allowed today');
-    }
+    const cards = Array.from(document.querySelectorAll('section[data-wallet]'));
+    expect(cards.map((c) => c.getAttribute('data-wallet'))).toEqual([
+      'MAIN',
+      'BACKUP',
+      'MM',
+      'GEMINI',
+    ]);
+    // Plan chip per card.
+    expect(screen.getByText('GLM Coding Max')).toBeTruthy();
+    expect(screen.getByText('GLM Coding Pro')).toBeTruthy();
+    expect(screen.getByText('MiniMax token plan')).toBeTruthy();
+    expect(screen.getByText('Google AI Pro $20')).toBeTruthy();
   });
 
-  it('shows a HALTED badge for a governor-halted wallet (MM) with numbers still visible', async () => {
+  it('spells the day maths out on the Today bar and shows the locked reserve', async () => {
+    stubFeed(FEED);
+    render(() => (
+      <MetaProvider>
+        <Quota />
+      </MetaProvider>
+    ));
+    await waitFor(() => expect(screen.getByText('MAIN')).toBeTruthy());
+
+    const main = document.querySelector('section[data-wallet="MAIN"]');
+    const caption = main?.querySelector('.pq-bar__caption')?.textContent ?? '';
+    expect(caption).toContain('10.0% base');
+    expect(caption).toContain('0.4% reserve');
+    expect(caption).toContain('4.0% rollover');
+    expect(caption).toContain('allowed 14.4%');
+    expect(caption).toContain('reserve today 0.4%');
+    expect(caption).toContain('day resets');
+  });
+
+  it('shows three bars per card (Today, 5 hours, Week) and never a per-key row', async () => {
+    stubFeed(FEED);
+    render(() => (
+      <MetaProvider>
+        <Quota />
+      </MetaProvider>
+    ));
+    await waitFor(() => expect(screen.getByText('MAIN')).toBeTruthy());
+
+    const main = document.querySelector('section[data-wallet="MAIN"]')!;
+    const labels = Array.from(main.querySelectorAll('.pq-bar__label')).map((l) => l.textContent);
+    expect(labels).toEqual(['Today', '5 hours', 'Week']);
+    // The tick mark at the allowed share on the Today bar.
+    expect(main.querySelector('.pq-bar__tick')).toBeTruthy();
+    // No key labels anywhere on the main view.
+    expect(document.body.textContent).not.toContain('RCR');
+    expect(document.body.textContent).not.toContain('CCR');
+  });
+
+  it('colour is driven by what is LEFT — a parked wallet is grey and keeps its numbers', async () => {
+    stubFeed(FEED);
+    render(() => (
+      <MetaProvider>
+        <Quota />
+      </MetaProvider>
+    ));
+    await waitFor(() => expect(screen.getByText('MAIN')).toBeTruthy());
+
+    // BACKUP: 17% of the week left -> under 30, so the bar is amber or red.
+    const backup = document.querySelector('section[data-wallet="BACKUP"]')!;
+    const weekBar = backup.querySelectorAll('.pq-bar__track')[2];
+    expect(
+      weekBar.className.includes('pq-bar--warn') || weekBar.className.includes('pq-bar--bad'),
+    ).toBe(true);
+
+    // MM is parked: the PARKED chip and a grey bar, numbers still visible.
+    const mm = document.querySelector('section[data-wallet="MM"]')!;
+    expect(mm.className).toContain('pq-card--parked');
+    expect(mm.querySelector('.pq-bar--flat')).toBeTruthy();
+    expect(mm.textContent).toContain('5.1%');
+    expect(screen.getAllByText('PARKED').length).toBeGreaterThan(0);
+  });
+
+  it('a stale card gets an orange outline and the last update stamp', async () => {
+    stubFeed(FEED);
+    render(() => (
+      <MetaProvider>
+        <Quota />
+      </MetaProvider>
+    ));
+    await waitFor(() => expect(screen.getByText('MAIN')).toBeTruthy());
+
+    const mm = document.querySelector('section[data-wallet="MM"]')!;
+    expect(mm.className).toContain('pq-card--stale');
+    expect(mm.textContent).toContain('last update');
+    expect(screen.getAllByText('STALE').length).toBeGreaterThan(0);
+  });
+
+  it('GEMINI shows OUR counter, never an invented percentage', async () => {
+    stubFeed(FEED);
+    render(() => (
+      <MetaProvider>
+        <Quota />
+      </MetaProvider>
+    ));
+    await waitFor(() => expect(screen.getByText('GEMINI')).toBeTruthy());
+
+    const gemini = document.querySelector('section[data-wallet="GEMINI"]')!;
+    expect(gemini.textContent).toContain('Our request counter');
+    expect(gemini.textContent).toContain('12');
+    // No percentage is rendered for Gemini.
+    expect(gemini.textContent).not.toContain('%');
+  });
+
+  it('the header carries the title, the update stamp and the footer promise', async () => {
+    stubFeed(FEED);
+    render(() => (
+      <MetaProvider>
+        <Quota />
+      </MetaProvider>
+    ));
+    await waitFor(() => expect(screen.getByText('MAIN')).toBeTruthy());
+
+    expect(screen.getByText('Retena quota')).toBeTruthy();
+    expect(document.body.textContent).toContain('auto every 30 s');
+    expect(screen.getByText('Settings')).toBeTruthy();
+    expect(screen.getByText('Refresh')).toBeTruthy();
+    expect(
+      screen.getByText(/Public keyless feed - auto-refresh 30 s - no accounts or tokens on device/),
+    ).toBeTruthy();
+  });
+
+  it('falls back to the v1 map when the backend has no wallets_v2 — never blanks', async () => {
+    const legacyFeed: PublicQuotaFeed = { ...FEED, wallets_v2: undefined };
+    stubFeed(legacyFeed);
+    render(() => (
+      <MetaProvider>
+        <Quota />
+      </MetaProvider>
+    ));
+    await waitFor(() =>
+      expect(document.querySelectorAll('section[data-wallet]').length).toBe(3),
+    );
+
+    const cards = Array.from(document.querySelectorAll('section[data-wallet]'));
+    expect(cards.map((c) => c.getAttribute('data-wallet'))).toEqual(['MAIN', 'BACKUP', 'MM']);
+  });
+
+  it('keeps serving the page shell when the feed fetch fails — never blanks', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new Error('network down');
+      }),
+    );
+    render(() => (
+      <MetaProvider>
+        <Quota />
+      </MetaProvider>
+    ));
+
+    await waitFor(() => expect(screen.getByText(/The quota feed could not be read/)).toBeTruthy());
+    expect(screen.getByText('Retena quota')).toBeTruthy();
+  });
+});
+
+describe('Quota card maths on the LIVE governor shape (RET-811-F1)', () => {
+  const liveMain = {
+    base_pct: 10,
+    reserve_today_pct: 4.285714,
+    rollover_pct: 10.601459,
+    allowed_today_pct: 19.077029,
+  };
+
+  const withMain = (over: Partial<(typeof CARDS)[number]>) => ({
+    ...FEED,
+    wallets_v2: CARDS.map((c) => (c.name === 'MAIN' ? { ...c, ...over } : c)),
+  });
+
+  it('never renders a non-holding equation and always shows the reserve', async () => {
+    stubFeed(withMain(liveMain));
+    render(() => (
+      <MetaProvider>
+        <Quota />
+      </MetaProvider>
+    ));
+    await waitFor(() => expect(screen.getByText('MAIN')).toBeTruthy());
+
+    const caption =
+      document.querySelector('section[data-wallet="MAIN"] .pq-bar__caption')?.textContent ?? '';
+    // the governor's terms are shown...
+    expect(caption).toContain('10.0% base');
+    expect(caption).toContain('4.3% reserve');
+    expect(caption).toContain('10.6% rollover');
+    // ...but they do NOT sum to the allowed line here, so NO equation.
+    expect(caption).not.toContain('= allowed');
+    expect(caption).toContain('allowed 19.1%');
+    expect(caption).toContain('governor line');
+  });
+
+  it('never prints an equation that does not hold AS PRINTED (rounding)', async () => {
+    // raw terms sum to allowed, but the PRINTED (1 dp) terms do not:
+    // 10.0 + 4.3 + 11.4 = 25.7 != 25.6 — the owner must not read that.
+    stubFeed(
+      withMain({
+        base_pct: 10,
+        reserve_today_pct: 4.285714,
+        rollover_pct: 11.355708,
+        allowed_today_pct: 25.641422,
+      }),
+    );
+    render(() => (
+      <MetaProvider>
+        <Quota />
+      </MetaProvider>
+    ));
+    await waitFor(() => expect(screen.getByText('MAIN')).toBeTruthy());
+
+    const caption =
+      document.querySelector('section[data-wallet="MAIN"] .pq-bar__caption')?.textContent ?? '';
+    expect(caption).toContain('10.0% base');
+    expect(caption).toContain('4.3% reserve');
+    expect(caption).toContain('11.4% rollover');
+    expect(caption).not.toContain('= allowed');
+    expect(caption).toContain('allowed 25.6%');
+    expect(caption).toContain('governor line');
+  });
+
+  it('prints the equation only when the terms sum to the allowed line', async () => {
+    stubFeed(
+      withMain({ ...liveMain, allowed_today_pct: 10 + 4.285714 + 10.601459 }),
+    );
+    render(() => (
+      <MetaProvider>
+        <Quota />
+      </MetaProvider>
+    ));
+    await waitFor(() => expect(screen.getByText('MAIN')).toBeTruthy());
+
+    const caption =
+      document.querySelector('section[data-wallet="MAIN"] .pq-bar__caption')?.textContent ?? '';
+    expect(caption).toContain('10.0% base + 4.3% reserve + 10.6% rollover = allowed 24.9%');
+    expect(caption).not.toContain('governor line');
+  });
+
+  it('the colour tiers are pinned: 30 ok, 29.9 warn, 10 warn, 9.9 bad', () => {
+    expect(toneByLeft(30, false)).toBe('ok');
+    expect(toneByLeft(29.9, false)).toBe('warn');
+    expect(toneByLeft(10, false)).toBe('warn');
+    expect(toneByLeft(9.9, false)).toBe('bad');
+    expect(toneByLeft(100, true)).toBe('flat');
+  });
+
+  it('a governor-halted wallet shows the HALTED chip', async () => {
     const haltedFeed: PublicQuotaFeed = {
       ...FEED,
       wallets: {
         ...FEED.wallets,
-        MM: {
-          ...FEED.wallets.MM,
-          // MM has no wallet_settings row -> parked is false; the governor
-          // halts it (allow=false / halt=true) -> halted is true.
-          parked: false,
-          halted: true,
-          used_today_pct: 17.8,
-          allowed_today_pct: 10,
-          weekly_pct_left: 87,
-          five_h_pct_left: 99,
-          stale: false,
-          published: true,
-          note: null,
-        },
+        MAIN: { ...FEED.wallets.MAIN, halted: true, parked: false },
       },
     };
-    vi.stubGlobal('fetch', vi.fn(async () => ({
-      ok: true,
-      json: async () => haltedFeed,
-    })));
-
+    stubFeed(haltedFeed);
     render(() => (
       <MetaProvider>
         <Quota />
       </MetaProvider>
     ));
-
-    await waitFor(() => expect(screen.getByText('MM')).toBeTruthy());
-
-    // Halted badge, not the PARKED one.
-    expect(screen.getByText('HALTED')).toBeTruthy();
-    expect(screen.queryByText('PARKED')).toBeNull();
-
-    // Numbers stay visible while the line is dry.
-    expect(screen.getByText('17.8%')).toBeTruthy();
-    expect(screen.getByText('87.0%')).toBeTruthy();
-    const mmRow = document.querySelector('section[data-wallet="MM"]');
-    expect(mmRow?.textContent).toContain('used today');
-    expect(mmRow?.textContent).toContain('allowed today');
-    expect(mmRow?.textContent).toContain('week left');
-  });
-
-  it('shows each wallet on its OWN day clock (day number + own week reset)', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => ({
-      ok: true,
-      json: async () => FEED,
-    })));
-
-    render(() => (
-      <MetaProvider>
-        <Quota />
-      </MetaProvider>
-    ));
-
     await waitFor(() => expect(screen.getByText('MAIN')).toBeTruthy());
-
-    // The wallet's own ration day + the daily reset clock.
-    const mainRow = document.querySelector('section[data-wallet="MAIN"]');
-    expect(mainRow?.textContent).toContain('Own day');
-    expect(mainRow?.textContent).toContain('day 2/7');
-    expect(mainRow?.textContent).toContain('day starts 10:05Z');
-    // Its own provider-own week reset anchor.
-    expect(mainRow?.textContent).toContain('Own week reset');
-  });
-
-  it('keeps serving the page shell when the feed fetch fails — never blanks, offers retry', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => {
-      throw new Error('network down');
-    }));
-
-    render(() => (
-      <MetaProvider>
-        <Quota />
-      </MetaProvider>
-    ));
-
-    await waitFor(() =>
-      expect(screen.getByText(/The quota feed could not be read/)).toBeTruthy(),
-    );
-    expect(screen.getByText('Quota')).toBeTruthy();
+    expect(screen.getAllByText('HALTED').length).toBeGreaterThan(0);
   });
 });

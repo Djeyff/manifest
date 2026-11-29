@@ -4,7 +4,8 @@ import { Repository } from 'typeorm';
 import { readFileSync, renameSync, writeFileSync } from 'fs';
 import { ZaiQuotaService } from '../zai-quota/zai-quota.service';
 import { ZaiQuotaSnapshot } from '../zai-quota/zai-quota-monitor';
-import { readRationState, RationState } from './ration-state';
+import { readGeminiCounter } from './gemini-counter';
+import { readRationState, type RationState } from './ration-state';
 import { readCompactionHealth, CompactionHealth } from './compaction-health';
 import { Wallet, WalletMember } from '../../entities/wallet.entity';
 import { WalletSettings } from '../../entities/wallet-settings.entity';
@@ -113,9 +114,68 @@ export interface PublicQuotaWallet {
   color: string | null;
 }
 
+/**
+ * RET-811-A — the v2 card feed.
+ *
+ * ADDITIVE: the v1 `wallets` map stays byte-compatible (same keys, same
+ * values) so the installed app and any existing consumer keep working.
+ * `wallets_v2` is the card view the owner asked for: one entry per WALLET
+ * (MAIN, BACKUP, MM, GEMINI) carrying the day maths spelled out, the 5-hour
+ * and weekly windows, pace, and — for GEMINI — OUR OWN request counter
+ * instead of an invented percentage.
+ */
+export interface PublicQuotaWalletV2 {
+  /** MAIN / BACKUP / MM / GEMINI. */
+  name: string;
+  /** The provider plan this wallet draws from. */
+  plan_name: string;
+  /** Provider-own source tag (GEMINI: `google-ai-pro`). */
+  source: string;
+  /** Used share of today's allowance (%). */
+  used_today_pct: number | null;
+  /** Allowed today (%). */
+  allowed_today_pct: number | null;
+  /** The 10% base of the day's line. */
+  base_pct: number | null;
+  /** Today's locked reserve inside the line. */
+  reserve_today_pct: number | null;
+  /** Chained rollover pool inside the line. */
+  rollover_pct: number | null;
+  /** ISO instant the wallet's own day resets (its own anchor). */
+  day_resets_at: string | null;
+  /** Used share of the 5-hour window (%). */
+  five_h_used_pct: number | null;
+  /** ISO instant the 5-hour window resets. */
+  five_h_resets_at: string | null;
+  /** Which aggregation rule produced `five_h_used_pct`. */
+  five_h_rule: string;
+  /** Used share of the weekly window (%). */
+  weekly_used_pct: number | null;
+  /** Share of the week still left (%). */
+  weekly_pct_left: number | null;
+  /** ISO instant the week resets. */
+  weekly_resets_at: string | null;
+  /** ON_PACE / SLOW / FAST (null when unknown). */
+  pace: PublicPace | null;
+  /** True when the wallet is parked. */
+  parked: boolean;
+  /** True when any number is last-known rather than a live read. */
+  stale: boolean;
+  /** ISO instant of the freshest reading. */
+  polled_at: string | null;
+  /** False when the provider exposes no quota percentage (we serve a counter). */
+  limit_exposed: boolean;
+  /** OUR counter (requests) — present when the provider exposes no percentage. */
+  counter: { today: number; five_h: number; week: number } | null;
+  /** Human note (why a number is missing, where the counter comes from). */
+  note: string | null;
+}
+
 export interface PublicQuotaFeed {
   /** Keyed by wallet name — MAIN / MM / BACKUP always present. */
   wallets: Record<PublicWalletName, PublicQuotaWallet>;
+  /** RET-811-A: the four wallet cards (MAIN, BACKUP, MM, GEMINI). */
+  wallets_v2: PublicQuotaWalletV2[];
   /** The governor tick this feed's day maths ride on. */
   tick_at: string | null;
   generated_at: string;
@@ -172,6 +232,34 @@ const PLAN_BY_NAME: Record<string, string> = {
   MM: 'MiniMax',
   BACKUP: 'Z.AI Pro',
 };
+
+/** The card order the owner asked for (RET-811-A). */
+export const CARD_WALLET_ORDER = ['MAIN', 'BACKUP', 'MM', 'GEMINI'] as const;
+
+/** The plan chip shown on each card. */
+const PLAN_CHIP_BY_NAME: Record<string, string> = {
+  MAIN: 'GLM Coding Max',
+  BACKUP: 'GLM Coding Pro',
+  MM: 'MiniMax token plan',
+  GEMINI: 'Google AI Pro $20',
+};
+
+/** Wallet -> governor ration account (the account ids are literal ration keys). */
+const RATION_ACCOUNT_BY_WALLET: Record<string, string> = {
+  MAIN: 'zai-max',
+  BACKUP: 'zai-pro',
+  MM: 'minimax',
+};
+
+/**
+ * The 5-hour aggregation rule, stated in the feed so the app never guesses.
+ *
+ * A wallet can hold several keys; the provider reports each key's own 5-hour
+ * window and the LOWEST headroom (the most consumed key) is what the wallet
+ * actually draws on — the same lowest-headroom rule the console's quota board
+ * applies. Keys without a fresh reading never contribute.
+ */
+const FIVE_H_RULE = 'min-across-wallet-keys (lowest 5h headroom wins; unread keys excluded)';
 
 function displayNameOf(name: string): string {
   const plan = PLAN_BY_NAME[name.toUpperCase()];
@@ -264,6 +352,9 @@ export class PublicQuotaService {
 
     return {
       wallets,
+      // RET-811-A: the four wallet cards. Built from the SAME rows the v1
+      // map serves (one source of truth) plus the Gemini counter.
+      wallets_v2: this.buildCards(wallets, ration, nowMs),
       // The governor publishes its tick under several key names; `ration.tick_at`
       // already walks the fallback chain (enforce_tick → updated_at →
       // generated_at → last_status.at) so the feed is never null while a
@@ -347,6 +438,152 @@ export class PublicQuotaService {
     );
   }
 
+  /**
+   * RET-811-A — the four wallet cards.
+   *
+   * MAIN / BACKUP / MM are derived from the SAME v1 rows the feed already
+   * serves (one source of truth, never a second line calculation). GEMINI
+   * has no provider-exposed quota percentage, so its limit fields are null
+   * and OUR request counter is served instead (`limit_exposed: false`).
+   */
+  private buildCards(
+    wallets: Record<PublicWalletName, PublicQuotaWallet>,
+    ration: RationState,
+    nowMs: number,
+  ): PublicQuotaWalletV2[] {
+    const cards: PublicQuotaWalletV2[] = [];
+    for (const name of CARD_WALLET_ORDER) {
+      if (name === 'GEMINI') {
+        cards.push(this.geminiCard(nowMs));
+        continue;
+      }
+      const row = wallets[name];
+      if (!row) continue;
+      // RET-811-F1 (D1): the LIVE governor publishes TODAY's reserve as
+      // `reserve_unlocked_pct` and the chained rollover as `rollover_seed_pct`.
+      // The v1 formula strip reads `reserve_pct` / `rollover_pool_pct`, which
+      // are null/0 on the live shape, so the v2 card falls back to the
+      // wallet's OWN governor account (the same lookup dayResetAt uses).
+      // The numbers are the governor's own published fields — never invented.
+      const gov = this.governorDayTerms(ration, name);
+      const reserveTerm =
+        gov.reserve !== null && gov.reserve > 0
+          ? gov.reserve
+          : row.formula.reserve_pct !== null && row.formula.reserve_pct > 0
+            ? row.formula.reserve_pct
+            : gov.reserve;
+      const rolloverTerm =
+        gov.rollover !== null && gov.rollover > 0
+          ? gov.rollover
+          : row.formula.rollover_pool_pct !== null && row.formula.rollover_pool_pct > 0
+            ? row.formula.rollover_pool_pct
+            : gov.rollover;
+      cards.push({
+        name,
+        plan_name: PLAN_CHIP_BY_NAME[name] ?? name,
+        source: row.source,
+        used_today_pct: row.used_today_pct,
+        allowed_today_pct: row.allowed_today_pct,
+        base_pct: row.formula.base_pct,
+        reserve_today_pct: reserveTerm,
+        rollover_pct: rolloverTerm,
+        day_resets_at: this.dayResetAt(ration, name),
+        five_h_used_pct: row.five_h_pct_left === null ? null : round(100 - row.five_h_pct_left, 2),
+        five_h_resets_at: row.five_h_reset_at,
+        five_h_rule: FIVE_H_RULE,
+        weekly_used_pct: row.weekly_pct_left === null ? null : round(100 - row.weekly_pct_left, 2),
+        weekly_pct_left: row.weekly_pct_left,
+        weekly_resets_at: row.weekly_reset_at ?? row.week_reset_at,
+        pace: row.pace,
+        parked: row.parked,
+        stale: row.stale,
+        polled_at: row.polled_at,
+        limit_exposed: true,
+        counter: null,
+        note: row.note,
+      });
+    }
+    return cards;
+  }
+
+  /**
+   * The wallet's OWN governor day terms (RET-811-F1 / D1).
+   *
+   * On the LIVE governor shape the day's reserve is published as
+   * `reserve_unlocked_pct` and the chained rollover as `rollover_seed_pct`
+   * (there is no `reserve_pct` / `rollover_pool_pct` to read). These are the
+   * governor's OWN numbers for THIS wallet's account — never computed here.
+   */
+  private governorDayTerms(
+    ration: RationState,
+    name: PublicWalletName,
+  ): { reserve: number | null; rollover: number | null } {
+    const account = RATION_ACCOUNT_BY_WALLET[name];
+    if (!account) return { reserve: null, rollover: null };
+    const decision = ration.accounts[account]?.decision ?? null;
+    if (!decision) return { reserve: null, rollover: null };
+    return {
+      reserve: decNum(decision.reserve_unlocked_pct),
+      rollover: decNum(decision.rollover_seed_pct),
+    };
+  }
+
+  /**
+   * The wallet's OWN day anchor (the ration day unlock instant).
+   *
+   * Each wallet runs on its own clock (MAIN 23:13Z, BACKUP 22:44Z, MM
+   * 12:00:17Z), so the reset time is read from the wallet's own ration
+   * account decision — never from the feed-level day clock.
+   */
+  private dayResetAt(ration: RationState, name: PublicWalletName): string | null {
+    const account = RATION_ACCOUNT_BY_WALLET[name];
+    if (!account) return null;
+    const decision = ration.accounts[account]?.decision ?? null;
+    if (!decision) return null;
+    if (typeof decision.day_unlocks_at_iso === 'string') return decision.day_unlocks_at_iso;
+    const epoch = decNum(decision.day_unlocks_at_iso);
+    if (epoch !== null) return new Date(epoch * 1000).toISOString();
+    return null;
+  }
+
+  /** The Gemini card: OUR counter, never an invented percentage. */
+  private geminiCard(nowMs: number): PublicQuotaWalletV2 {
+    const counter = readGeminiCounter(nowMs);
+    return {
+      name: 'GEMINI',
+      plan_name: PLAN_CHIP_BY_NAME.GEMINI,
+      source: 'google-ai-pro',
+      used_today_pct: null,
+      allowed_today_pct: null,
+      base_pct: null,
+      reserve_today_pct: null,
+      rollover_pct: null,
+      day_resets_at: null,
+      five_h_used_pct: null,
+      five_h_resets_at: null,
+      five_h_rule: 'counter-only (no provider quota window exposed)',
+      weekly_used_pct: null,
+      weekly_pct_left: null,
+      weekly_resets_at: null,
+      pace: null,
+      parked: false,
+      stale: !counter.available,
+      polled_at: counter.last_run_at,
+      limit_exposed: false,
+      counter: counter.available
+        ? { today: counter.today, five_h: counter.five_h, week: counter.week }
+        : null,
+      note: counter.available
+        ? [
+            'Google AI Pro exposes no quota percentage here — showing our own request counter',
+            counter.note,
+          ]
+            .filter(Boolean)
+            .join(' · ')
+        : counter.note,
+    };
+  }
+
   /** Build one wallet row from live sources, falling back to last-known. */
   private buildRow(
     name: PublicWalletName,
@@ -428,7 +665,10 @@ export class PublicQuotaService {
       const decision = status.decision ?? {};
       accountNumbersKnown = true;
       usedToday = pickSum(usedToday, decNum(decision.spent_today_pct ?? status.spent_today_pct));
-      governorUsable = pickSum(governorUsable, decNum(decision.usable_pct ?? decision.available_pct));
+      governorUsable = pickSum(
+        governorUsable,
+        decNum(decision.usable_pct ?? decision.available_pct),
+      );
       weeklySpent = pickMax(weeklySpent, decNum(status.spent_week_pct));
       base = pickSum(base, decNum(decision.base_pct));
       reserve = pickSum(reserve, decNum(decision.reserve_pct));

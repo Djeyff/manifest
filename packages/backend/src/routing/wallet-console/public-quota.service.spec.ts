@@ -51,6 +51,9 @@ function writeRationFile(): string {
             reserve_pct: 0.4,
             rollover_pool_pct: 4.0,
             floor_pct: 71.6,
+            // The wallet's OWN day anchor (MAIN runs 23:13Z).
+            day_unlocks_at_iso: '2026-11-23T23:13:10.000Z',
+            day_anchor_iso: '2026-11-27T23:13:10.000Z',
           },
         },
         minimax: {
@@ -302,5 +305,228 @@ describe('PublicQuotaService (ret500-nodupe)', () => {
     expect(existsSync(lastKnownPath)).toBe(true);
     const saved = JSON.parse(readFileSync(lastKnownPath, 'utf8'));
     expect(Object.keys(saved.wallets)).toEqual(expect.arrayContaining(['MAIN', 'MM']));
+  });
+
+  /**
+   * RET-811-A — the v2 card feed.
+   */
+  describe('wallets_v2 (RET-811-A)', () => {
+    it('serves the four wallet cards in the owner order with the day maths spelled out', async () => {
+      process.env.MANIFEST_GEMINI_LEDGER_FILE = join(rationDir, 'no-such-ledger.csv');
+      const repos = makeRepos();
+      const feed = await makeService(
+        makeQuota(
+          snapshot(
+            {
+              RCR: { weekly_pct_left: 71.6 },
+              CCR: { weekly_pct_left: 75 },
+              'RCR MM': { weekly_pct_left: 90 },
+            },
+            NOW.toISOString(),
+          ),
+        ),
+        repos,
+      ).feed();
+
+      expect(feed.wallets_v2.map((c) => c.name)).toEqual(['MAIN', 'BACKUP', 'MM', 'GEMINI']);
+      const main = feed.wallets_v2[0];
+      expect(main.plan_name).toBe('GLM Coding Max');
+      expect(main.base_pct).toBe(10);
+      expect(main.reserve_today_pct).toBeCloseTo(0.4, 6);
+      expect(main.rollover_pct).toBe(4);
+      expect(main.allowed_today_pct).toBeCloseTo(14.4, 6);
+      expect(main.used_today_pct).toBeCloseTo(14.4, 6);
+      // The wallet's OWN day anchor, not a feed-level clock.
+      expect(main.day_resets_at).toBe('2026-11-23T23:13:10.000Z');
+      // 5h window: used = 100 - headroom, with the rule stated in the feed.
+      expect(main.five_h_used_pct).toBeCloseTo(40, 6);
+      expect(main.five_h_rule).toContain('min-across-wallet-keys');
+      expect(main.five_h_resets_at).not.toBeUndefined();
+      // Weekly window: used + left = 100.
+      expect(main.weekly_used_pct).toBeCloseTo(28.4, 6);
+      expect(main.weekly_pct_left).toBeCloseTo(71.6, 6);
+      expect(main.pace).not.toBeNull();
+      expect(main.limit_exposed).toBe(true);
+    });
+
+    it('GEMINI never carries an invented percentage — it serves our counter or says so', async () => {
+      process.env.MANIFEST_GEMINI_LEDGER_FILE = join(rationDir, 'no-such-ledger.csv');
+      const feed = await makeService(makeQuota(snapshot({}, null), true), makeRepos()).feed();
+      const gemini = feed.wallets_v2.find((c) => c.name === 'GEMINI');
+      expect(gemini).toBeDefined();
+      expect(gemini!.source).toBe('google-ai-pro');
+      expect(gemini!.limit_exposed).toBe(false);
+      expect(gemini!.used_today_pct).toBeNull();
+      expect(gemini!.allowed_today_pct).toBeNull();
+      expect(gemini!.weekly_used_pct).toBeNull();
+      expect(gemini!.counter).toBeNull();
+      expect(gemini!.stale).toBe(true);
+      expect(gemini!.note).toContain('not mounted');
+    });
+
+    it('the v1 wallet map is untouched by the v2 cards', async () => {
+      process.env.MANIFEST_GEMINI_LEDGER_FILE = join(rationDir, 'no-such-ledger.csv');
+      const feed = await makeService(
+        makeQuota(snapshot({ RCR: { weekly_pct_left: 71.6 } }, NOW.toISOString())),
+        makeRepos(),
+      ).feed();
+      expect(Object.keys(feed.wallets).sort()).toEqual(['BACKUP', 'MAIN', 'MM']);
+      // v1 keys still byte-compatible: same fields, same values.
+      expect(feed.wallets.MAIN.allowed_today_pct).toBeCloseTo(14.4, 6);
+      expect(feed.wallets.MAIN.formula.base_pct).toBe(10);
+      expect(feed).toHaveProperty('tick_at');
+    });
+  });
+  /**
+   * RET-811-F1 (D1) — the LIVE governor shape.
+   *
+   * The live ration file publishes NO `reserve_pct` and a `rollover_pool_pct`
+   * of 0; today's reserve lives in `reserve_unlocked_pct` and the chained
+   * rollover in `rollover_seed_pct`. The v2 card must carry those governor
+   * terms, and the identity must hold: base + reserve + rollover = usable.
+   */
+  describe('the LIVE governor shape (RET-811-F1 / D1)', () => {
+    it('the v2 card carries the governor reserve + rollover terms', async () => {
+      const nowEpoch = 1795356000;
+      const dayEpoch = nowEpoch - 4 * 3600;
+      const livePath = join(rationDir, 'live-ration.json');
+      writeFileSync(
+        livePath,
+        JSON.stringify({
+          updated_at: nowEpoch,
+          day_start_utc: '10:00',
+          week_start: dayEpoch - 86400,
+          day_epoch: dayEpoch,
+          rollover: { enabled: true, day_epoch: dayEpoch },
+          enforce_tick: { at: '2026-11-22T13:55:00.000Z', source: 'test' },
+          last_status: {
+            week_start: dayEpoch - 86400,
+            day_start_utc: '10:00',
+            accounts: {
+              'zai-max': {
+                acct_keys: ['RCR', 'CCR'],
+                denomination: 'credits',
+                weekly_pool: 140000,
+                spent_week_pct: 8.7673,
+                spent_today_pct: 20.315745,
+                decision: {
+                  account: 'zai-max',
+                  allow: true,
+                  halt: false,
+                  usable_pct: 24.887173,
+                  spent_today_pct: 20.315745,
+                  base_pct: 10.0,
+                  // the LIVE shape: no reserve_pct, no rollover carry in pool
+                  reserve_unlocked_pct: 4.285714,
+                  reserve_locked_total_pct: 8.571429,
+                  rollover_pool_pct: 0.0,
+                  rollover_seed_pct: 10.601459,
+                  floor_pct: null,
+                  day_unlocks_at_iso: '2026-11-23T23:13:10.000Z',
+                },
+              },
+            },
+          },
+        }),
+      );
+      process.env.MANIFEST_RET670_RATION_FILE = livePath;
+
+      const feed = await makeService(
+        makeQuota(
+          snapshot(
+            { RCR: { weekly_pct_left: 71.6 }, CCR: { weekly_pct_left: 75 } },
+            NOW.toISOString(),
+          ),
+        ),
+        makeRepos(),
+      ).feed();
+
+      const main = feed.wallets_v2!.find((c) => c.name === 'MAIN')!;
+      expect(main.base_pct).toBe(10);
+      // the governor's OWN published terms, not the v1 formula strip
+      expect(main.reserve_today_pct).toBeCloseTo(4.285714, 5);
+      expect(main.rollover_pct).toBeCloseTo(10.601459, 5);
+      expect(main.allowed_today_pct).toBeCloseTo(24.887173, 5);
+      // the identity holds on this shape: base + reserve + rollover = allowed
+      expect(main.base_pct! + main.reserve_today_pct! + main.rollover_pct!).toBeCloseTo(
+        main.allowed_today_pct!,
+        4,
+      );
+      // the wallet's own day anchor still comes from the governor
+      expect(main.day_resets_at).toBe('2026-11-23T23:13:10.000Z');
+    });
+
+    it('the terms are the governor own fields even when they do NOT sum to usable_pct', async () => {
+      // The live identity is NOT stable: at 20:08Z usable_pct was 24.319
+      // while base + reserve + rollover_seed was 24.717. The card must
+      // still carry the governor own terms (never an invented reserve)
+      // and the allowed line stays the governor own usable_pct.
+      const nowEpoch = 1795356000;
+      const dayEpoch = nowEpoch - 4 * 3600;
+      const livePath = join(rationDir, 'live-ration-2.json');
+      writeFileSync(
+        livePath,
+        JSON.stringify({
+          updated_at: nowEpoch,
+          day_start_utc: '10:00',
+          week_start: dayEpoch - 86400,
+          day_epoch: dayEpoch,
+          rollover: { enabled: true, day_epoch: dayEpoch },
+          enforce_tick: { at: '2026-11-22T13:55:00.000Z', source: 'test' },
+          last_status: {
+            week_start: dayEpoch - 86400,
+            day_start_utc: '10:00',
+            accounts: {
+              'zai-max': {
+                acct_keys: ['RCR', 'CCR'],
+                denomination: 'credits',
+                weekly_pool: 140000,
+                spent_week_pct: 8.7673,
+                spent_today_pct: 20.315745,
+                decision: {
+                  account: 'zai-max',
+                  allow: true,
+                  halt: false,
+                  // usable_pct does NOT equal base + reserve + rollover here
+                  usable_pct: 24.319,
+                  spent_today_pct: 20.315745,
+                  base_pct: 10.0,
+                  reserve_unlocked_pct: 4.285714,
+                  reserve_locked_total_pct: 8.571429,
+                  rollover_pool_pct: 0.0,
+                  rollover_seed_pct: 10.4313,
+                  floor_pct: null,
+                  day_unlocks_at_iso: '2026-11-23T23:13:10.000Z',
+                },
+              },
+            },
+          },
+        }),
+      );
+      process.env.MANIFEST_RET670_RATION_FILE = livePath;
+
+      const feed = await makeService(
+        makeQuota(
+          snapshot(
+            { RCR: { weekly_pct_left: 71.6 }, CCR: { weekly_pct_left: 75 } },
+            NOW.toISOString(),
+          ),
+          true,
+        ),
+        makeRepos(),
+      ).feed();
+
+      const main = feed.wallets_v2!.find((c) => c.name === 'MAIN')!;
+      // the terms are the governor own published fields, unchanged
+      expect(main.reserve_today_pct).toBeCloseTo(4.285714, 5);
+      expect(main.rollover_pct).toBeCloseTo(10.4313, 5);
+      // the allowed line is the governor own usable_pct, not a re-sum
+      expect(main.allowed_today_pct).toBeCloseTo(24.319, 5);
+      // the terms do NOT sum to the allowed line here
+      expect(main.base_pct! + main.reserve_today_pct! + main.rollover_pct!).not.toBeCloseTo(
+        main.allowed_today_pct!,
+        2,
+      );
+    });
   });
 });

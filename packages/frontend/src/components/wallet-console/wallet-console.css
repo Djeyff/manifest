@@ -993,3 +993,189 @@
   color: hsl(var(--muted-foreground));
   background: hsl(var(--muted));
 }
+
+/* ── RET-811-A — the /quota wallet CARDS ───────────────────────────────────
+   One card per wallet (MAIN, BACKUP, MM, GEMINI), three bars each. Phone
+   width is the primary target: 390 px must read cleanly. */
+.pq-cards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-md);
+}
+
+.pq-card {
+  border: 1px solid hsl(var(--border));
+  border-radius: var(--radius-lg, 12px);
+  background: hsl(var(--card));
+  padding: var(--gap-md);
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-sm);
+}
+
+/* A stale card is the last-known view: orange outline, never a blank. */
+.pq-card--stale {
+  border-color: hsl(var(--warning));
+  box-shadow: 0 0 0 1px hsl(var(--warning) / 0.35);
+}
+
+/* A parked wallet is grey everywhere. */
+.pq-card--parked {
+  opacity: 0.85;
+}
+
+.pq-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-sm);
+  flex-wrap: wrap;
+}
+
+.pq-card__id {
+  display: flex;
+  align-items: baseline;
+  gap: var(--gap-sm);
+  min-width: 0;
+}
+
+.pq-card__chips {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-xs);
+  flex-wrap: wrap;
+}
+
+.pq-card__plan {
+  font-size: var(--font-size-xs);
+  color: hsl(var(--muted-foreground));
+  overflow-wrap: anywhere;
+}
+
+.pq-card__stale {
+  font-size: var(--font-size-2xs);
+  color: hsl(var(--warning));
+}
+
+.pq-card__counter {
+  border-radius: var(--radius-sm);
+  background: hsl(var(--muted));
+  padding: var(--gap-sm);
+}
+
+.pq-card__counter-title {
+  font-size: var(--font-size-xs);
+  color: hsl(var(--muted-foreground));
+  margin-bottom: var(--gap-xs);
+}
+
+.pq-card__counter-grid {
+  display: flex;
+  gap: var(--gap-md);
+  font-size: var(--font-size-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+/* One bar: label left (fixed width, never wraps), numbers right. */
+.pq-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pq-bar__row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--gap-sm);
+}
+
+.pq-bar__label {
+  flex: 0 0 68px;
+  font-size: var(--font-size-xs);
+  color: hsl(var(--muted-foreground));
+  white-space: nowrap;
+}
+
+.pq-bar__value {
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.pq-bar__track {
+  position: relative;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: hsl(var(--muted));
+  overflow: hidden;
+}
+
+.pq-bar__fill {
+  height: 100%;
+  border-radius: inherit;
+  background: hsl(var(--bar-input));
+  transition: width var(--transition-base);
+}
+
+/* The tick marks the allowed share on the Today bar. */
+.pq-bar__tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  border-radius: 1px;
+  background: hsl(var(--card));
+  box-shadow: 0 0 0 1px hsl(var(--foreground) / 0.55);
+}
+
+/* Colour by what is LEFT: 30%+ green, 10-30 amber, under 10 red. */
+.pq-bar--ok .pq-bar__fill {
+  background: hsl(var(--success, 142 71% 45%));
+}
+.pq-bar--warn .pq-bar__fill {
+  background: hsl(var(--warning));
+}
+.pq-bar--bad .pq-bar__fill {
+  background: hsl(var(--destructive));
+}
+.pq-bar--flat .pq-bar__fill {
+  background: hsl(var(--muted-foreground));
+}
+
+.pq-bar__caption {
+  font-size: var(--font-size-2xs);
+  color: hsl(var(--muted-foreground));
+  font-family: var(--font-mono, monospace);
+  overflow-wrap: anywhere;
+}
+
+.pq-footer {
+  margin-top: var(--gap-lg);
+  padding-top: var(--gap-sm);
+  border-top: 1px solid hsl(var(--border));
+  font-size: var(--font-size-2xs);
+  color: hsl(var(--muted-foreground));
+  text-align: center;
+}
+
+.pq-btn {
+  border: 1px solid hsl(var(--border));
+  border-radius: var(--radius-sm);
+  background: hsl(var(--card));
+  color: hsl(var(--foreground));
+  font-size: var(--font-size-xs);
+  padding: 6px 12px;
+  cursor: pointer;
+}
+
+.pq-btn--primary {
+  background: hsl(var(--primary));
+  color: hsl(var(--primary-foreground));
+  border-color: hsl(var(--primary));
+}
+
+.wc-chip--gemini .wc-chip__dot {
+  background: hsl(var(--chart-5));
+}
