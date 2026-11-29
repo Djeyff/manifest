@@ -455,5 +455,78 @@ describe('PublicQuotaService (ret500-nodupe)', () => {
       // the wallet's own day anchor still comes from the governor
       expect(main.day_resets_at).toBe('2026-11-23T23:13:10.000Z');
     });
+
+    it('the terms are the governor own fields even when they do NOT sum to usable_pct', async () => {
+      // The live identity is NOT stable: at 20:08Z usable_pct was 24.319
+      // while base + reserve + rollover_seed was 24.717. The card must
+      // still carry the governor own terms (never an invented reserve)
+      // and the allowed line stays the governor own usable_pct.
+      const nowEpoch = 1795356000;
+      const dayEpoch = nowEpoch - 4 * 3600;
+      const livePath = join(rationDir, 'live-ration-2.json');
+      writeFileSync(
+        livePath,
+        JSON.stringify({
+          updated_at: nowEpoch,
+          day_start_utc: '10:00',
+          week_start: dayEpoch - 86400,
+          day_epoch: dayEpoch,
+          rollover: { enabled: true, day_epoch: dayEpoch },
+          enforce_tick: { at: '2026-11-22T13:55:00.000Z', source: 'test' },
+          last_status: {
+            week_start: dayEpoch - 86400,
+            day_start_utc: '10:00',
+            accounts: {
+              'zai-max': {
+                acct_keys: ['RCR', 'CCR'],
+                denomination: 'credits',
+                weekly_pool: 140000,
+                spent_week_pct: 8.7673,
+                spent_today_pct: 20.315745,
+                decision: {
+                  account: 'zai-max',
+                  allow: true,
+                  halt: false,
+                  // usable_pct does NOT equal base + reserve + rollover here
+                  usable_pct: 24.319,
+                  spent_today_pct: 20.315745,
+                  base_pct: 10.0,
+                  reserve_unlocked_pct: 4.285714,
+                  reserve_locked_total_pct: 8.571429,
+                  rollover_pool_pct: 0.0,
+                  rollover_seed_pct: 10.4313,
+                  floor_pct: null,
+                  day_unlocks_at_iso: '2026-11-23T23:13:10.000Z',
+                },
+              },
+            },
+          },
+        }),
+      );
+      process.env.MANIFEST_RET670_RATION_FILE = livePath;
+
+      const feed = await makeService(
+        makeQuota(
+          snapshot(
+            { RCR: { weekly_pct_left: 71.6 }, CCR: { weekly_pct_left: 75 } },
+            NOW.toISOString(),
+          ),
+          true,
+        ),
+        makeRepos(),
+      ).feed();
+
+      const main = feed.wallets_v2!.find((c) => c.name === 'MAIN')!;
+      // the terms are the governor own published fields, unchanged
+      expect(main.reserve_today_pct).toBeCloseTo(4.285714, 5);
+      expect(main.rollover_pct).toBeCloseTo(10.4313, 5);
+      // the allowed line is the governor own usable_pct, not a re-sum
+      expect(main.allowed_today_pct).toBeCloseTo(24.319, 5);
+      // the terms do NOT sum to the allowed line here
+      expect(main.base_pct! + main.reserve_today_pct! + main.rollover_pct!).not.toBeCloseTo(
+        main.allowed_today_pct!,
+        2,
+      );
+    });
   });
 });
