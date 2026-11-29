@@ -245,10 +245,17 @@ export default function Quota() {
                 <For each={cards()}>
                   {(card) => {
                     const todayMax = () => axisMax(card.used_today_pct, card.allowed_today_pct);
+                    // Today's "left" is the share of TODAY's allowance still
+                    // unused (the same scale the colour rule speaks in).
                     const todayLeft = () =>
                       card.allowed_today_pct === null || card.used_today_pct === null
                         ? null
-                        : Math.max(0, card.allowed_today_pct - card.used_today_pct);
+                        : Math.max(
+                            0,
+                            ((card.allowed_today_pct - card.used_today_pct) /
+                              card.allowed_today_pct) *
+                              100,
+                          );
                     const fiveHLeft = () =>
                       card.five_h_used_pct === null
                         ? null
