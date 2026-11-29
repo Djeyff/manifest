@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, cleanup, waitFor } from '@solidjs/testing-library';
 import { MetaProvider } from '@solidjs/meta';
-import Quota from '../../src/pages/Quota';
+import Quota, { toneByLeft } from '../../src/pages/Quota';
 import type { PublicQuotaFeed, PublicQuotaWalletV2 } from '../../src/services/api/public-quota';
 
 /**
@@ -279,7 +279,7 @@ describe('Quota cards (RET-811-A)', () => {
     expect(caption).toContain('0.4% reserve');
     expect(caption).toContain('4.0% rollover');
     expect(caption).toContain('allowed 14.4%');
-    expect(caption).toContain('reserve today 0.4% (locked)');
+    expect(caption).toContain('reserve today 0.4%');
     expect(caption).toContain('day resets');
   });
 
@@ -367,11 +367,11 @@ describe('Quota cards (RET-811-A)', () => {
     await waitFor(() => expect(screen.getByText('MAIN')).toBeTruthy());
 
     expect(screen.getByText('Retena quota')).toBeTruthy();
-    expect(document.body.textContent).toContain('auto every 15 min');
+    expect(document.body.textContent).toContain('auto every 30 s');
     expect(screen.getByText('Settings')).toBeTruthy();
     expect(screen.getByText('Refresh')).toBeTruthy();
     expect(
-      screen.getByText(/Public keyless feed - auto-refresh 15 min - no accounts or tokens on device/),
+      screen.getByText(/Public keyless feed - auto-refresh 30 s - no accounts or tokens on device/),
     ).toBeTruthy();
   });
 
@@ -406,5 +406,83 @@ describe('Quota cards (RET-811-A)', () => {
 
     await waitFor(() => expect(screen.getByText(/The quota feed could not be read/)).toBeTruthy());
     expect(screen.getByText('Retena quota')).toBeTruthy();
+  });
+});
+
+describe('Quota card maths on the LIVE governor shape (RET-811-F1)', () => {
+  const liveMain = {
+    base_pct: 10,
+    reserve_today_pct: 4.285714,
+    rollover_pct: 10.601459,
+    allowed_today_pct: 19.077029,
+  };
+
+  const withMain = (over: Partial<(typeof CARDS)[number]>) => ({
+    ...FEED,
+    wallets_v2: CARDS.map((c) => (c.name === 'MAIN' ? { ...c, ...over } : c)),
+  });
+
+  it('never renders a non-holding equation and always shows the reserve', async () => {
+    stubFeed(withMain(liveMain));
+    render(() => (
+      <MetaProvider>
+        <Quota />
+      </MetaProvider>
+    ));
+    await waitFor(() => expect(screen.getByText('MAIN')).toBeTruthy());
+
+    const caption =
+      document.querySelector('section[data-wallet="MAIN"] .pq-bar__caption')?.textContent ?? '';
+    // the governor's terms are shown...
+    expect(caption).toContain('10.0% base');
+    expect(caption).toContain('4.3% reserve');
+    expect(caption).toContain('10.6% rollover');
+    // ...but they do NOT sum to the allowed line here, so NO equation.
+    expect(caption).not.toContain('= allowed');
+    expect(caption).toContain('allowed 19.1%');
+    expect(caption).toContain('governor line');
+  });
+
+  it('prints the equation only when the terms sum to the allowed line', async () => {
+    stubFeed(
+      withMain({ ...liveMain, allowed_today_pct: 10 + 4.285714 + 10.601459 }),
+    );
+    render(() => (
+      <MetaProvider>
+        <Quota />
+      </MetaProvider>
+    ));
+    await waitFor(() => expect(screen.getByText('MAIN')).toBeTruthy());
+
+    const caption =
+      document.querySelector('section[data-wallet="MAIN"] .pq-bar__caption')?.textContent ?? '';
+    expect(caption).toContain('10.0% base + 4.3% reserve + 10.6% rollover = allowed 24.9%');
+    expect(caption).not.toContain('governor line');
+  });
+
+  it('the colour tiers are pinned: 30 ok, 29.9 warn, 10 warn, 9.9 bad', () => {
+    expect(toneByLeft(30, false)).toBe('ok');
+    expect(toneByLeft(29.9, false)).toBe('warn');
+    expect(toneByLeft(10, false)).toBe('warn');
+    expect(toneByLeft(9.9, false)).toBe('bad');
+    expect(toneByLeft(100, true)).toBe('flat');
+  });
+
+  it('a governor-halted wallet shows the HALTED chip', async () => {
+    const haltedFeed: PublicQuotaFeed = {
+      ...FEED,
+      wallets: {
+        ...FEED.wallets,
+        MAIN: { ...FEED.wallets.MAIN, halted: true, parked: false },
+      },
+    };
+    stubFeed(haltedFeed);
+    render(() => (
+      <MetaProvider>
+        <Quota />
+      </MetaProvider>
+    ));
+    await waitFor(() => expect(screen.getByText('MAIN')).toBeTruthy());
+    expect(screen.getAllByText('HALTED').length).toBeGreaterThan(0);
   });
 });

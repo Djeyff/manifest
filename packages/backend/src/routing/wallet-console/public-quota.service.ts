@@ -459,6 +459,25 @@ export class PublicQuotaService {
       }
       const row = wallets[name];
       if (!row) continue;
+      // RET-811-F1 (D1): the LIVE governor publishes TODAY's reserve as
+      // `reserve_unlocked_pct` and the chained rollover as `rollover_seed_pct`.
+      // The v1 formula strip reads `reserve_pct` / `rollover_pool_pct`, which
+      // are null/0 on the live shape, so the v2 card falls back to the
+      // wallet's OWN governor account (the same lookup dayResetAt uses).
+      // The numbers are the governor's own published fields — never invented.
+      const gov = this.governorDayTerms(ration, name);
+      const reserveTerm =
+        gov.reserve !== null && gov.reserve > 0
+          ? gov.reserve
+          : row.formula.reserve_pct !== null && row.formula.reserve_pct > 0
+            ? row.formula.reserve_pct
+            : gov.reserve;
+      const rolloverTerm =
+        gov.rollover !== null && gov.rollover > 0
+          ? gov.rollover
+          : row.formula.rollover_pool_pct !== null && row.formula.rollover_pool_pct > 0
+            ? row.formula.rollover_pool_pct
+            : gov.rollover;
       cards.push({
         name,
         plan_name: PLAN_CHIP_BY_NAME[name] ?? name,
@@ -466,8 +485,8 @@ export class PublicQuotaService {
         used_today_pct: row.used_today_pct,
         allowed_today_pct: row.allowed_today_pct,
         base_pct: row.formula.base_pct,
-        reserve_today_pct: row.formula.reserve_pct,
-        rollover_pct: row.formula.rollover_pool_pct,
+        reserve_today_pct: reserveTerm,
+        rollover_pct: rolloverTerm,
         day_resets_at: this.dayResetAt(ration, name),
         five_h_used_pct: row.five_h_pct_left === null ? null : round(100 - row.five_h_pct_left, 2),
         five_h_resets_at: row.five_h_reset_at,
@@ -485,6 +504,28 @@ export class PublicQuotaService {
       });
     }
     return cards;
+  }
+
+  /**
+   * The wallet's OWN governor day terms (RET-811-F1 / D1).
+   *
+   * On the LIVE governor shape the day's reserve is published as
+   * `reserve_unlocked_pct` and the chained rollover as `rollover_seed_pct`
+   * (there is no `reserve_pct` / `rollover_pool_pct` to read). These are the
+   * governor's OWN numbers for THIS wallet's account — never computed here.
+   */
+  private governorDayTerms(
+    ration: RationState,
+    name: PublicWalletName,
+  ): { reserve: number | null; rollover: number | null } {
+    const account = RATION_ACCOUNT_BY_WALLET[name];
+    if (!account) return { reserve: null, rollover: null };
+    const decision = ration.accounts[account]?.decision ?? null;
+    if (!decision) return { reserve: null, rollover: null };
+    return {
+      reserve: decNum(decision.reserve_unlocked_pct),
+      rollover: decNum(decision.rollover_seed_pct),
+    };
   }
 
   /**
@@ -533,7 +574,12 @@ export class PublicQuotaService {
         ? { today: counter.today, five_h: counter.five_h, week: counter.week }
         : null,
       note: counter.available
-        ? 'Google AI Pro exposes no quota percentage here — showing our own request counter'
+        ? [
+            'Google AI Pro exposes no quota percentage here — showing our own request counter',
+            counter.note,
+          ]
+            .filter(Boolean)
+            .join(' · ')
         : counter.note,
     };
   }

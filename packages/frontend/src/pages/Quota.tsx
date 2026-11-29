@@ -21,7 +21,7 @@ import {
  * the shell + an error callout, not throw out of the render tree.
  */
 
-const REFRESH_MS = 15 * 60_000;
+const REFRESH_MS = 30_000;
 const OWNER_TZ = 'America/Santo_Domingo';
 
 type Tone = 'ok' | 'warn' | 'bad' | 'flat';
@@ -59,7 +59,7 @@ function paceLabel(pace: PublicQuotaWalletV2['pace']): string {
  * Colour by what is LEFT (never by what is used): 30%+ green, 10-30 amber,
  * under 10 red. A parked wallet is always grey.
  */
-function toneByLeft(leftPct: number | null, parked: boolean): Tone {
+export function toneByLeft(leftPct: number | null, parked: boolean): Tone {
   if (parked) return 'flat';
   if (leftPct === null) return 'flat';
   if (leftPct >= 30) return 'ok';
@@ -127,7 +127,7 @@ export default function Quota() {
         base_pct: w.formula.base_pct,
         reserve_today_pct: w.formula.reserve_pct,
         rollover_pct: w.formula.rollover_pool_pct,
-        day_resets_at: w.week_reset_at ?? null,
+        day_resets_at: null,
         five_h_used_pct: w.five_h_pct_left === null ? null : 100 - w.five_h_pct_left,
         five_h_resets_at: w.five_h_reset_at,
         five_h_rule: 'min-across-wallet-keys',
@@ -145,20 +145,43 @@ export default function Quota() {
     return legacy;
   };
 
-  /** Today's caption: the maths, the locked reserve and the day reset. */
+  /**
+   * Today's caption: the maths, today's reserve and the day reset.
+   *
+   * RET-811-F1 (D1): the `= allowed` equation is printed ONLY when the terms
+   * actually sum to the allowed line (|sum - allowed| < 0.05). The governor's
+   * identity is not stable over time (the reserve unlock and the chained
+   * rollover move between ticks), so when the terms do not sum we print them
+   * as components and state the allowed line separately — never a false
+   * equation.
+   */
   const todayCaption = (c: PublicQuotaWalletV2): string => {
     const parts: string[] = [];
-    if (c.base_pct !== null) parts.push(`${c.base_pct.toFixed(1)}% base`);
-    if (c.reserve_today_pct !== null) parts.push(`${c.reserve_today_pct.toFixed(1)}% reserve`);
-    if (c.rollover_pct !== null) parts.push(`${c.rollover_pct.toFixed(1)}% rollover`);
-    const sum = parts.length ? `${parts.join(' + ')} = ` : '';
-    const allowed = c.allowed_today_pct === null ? '--' : `${c.allowed_today_pct.toFixed(1)}%`;
+    const terms: number[] = [];
+    if (c.base_pct !== null) {
+      parts.push(`${c.base_pct.toFixed(1)}% base`);
+      terms.push(c.base_pct);
+    }
+    if (c.reserve_today_pct !== null) {
+      parts.push(`${c.reserve_today_pct.toFixed(1)}% reserve`);
+      terms.push(c.reserve_today_pct);
+    }
+    if (c.rollover_pct !== null) {
+      parts.push(`${c.rollover_pct.toFixed(1)}% rollover`);
+      terms.push(c.rollover_pct);
+    }
+    const allowed = c.allowed_today_pct;
+    const sum = terms.reduce((a, b) => a + b, 0);
+    const holds = allowed !== null && parts.length > 0 && Math.abs(sum - allowed) < 0.05;
+    const head = holds
+      ? `${parts.join(' + ')} = allowed ${allowed!.toFixed(1)}%`
+      : `${parts.join(' + ')}${parts.length ? ' · ' : ''}allowed ${
+          allowed === null ? '--' : `${allowed.toFixed(1)}%`
+        }${allowed === null ? '' : ' (governor line)'}`;
     const reserve =
-      c.reserve_today_pct === null
-        ? ''
-        : ` - reserve today ${c.reserve_today_pct.toFixed(1)}% (locked)`;
+      c.reserve_today_pct === null ? '' : ` - reserve today ${c.reserve_today_pct.toFixed(1)}%`;
     const reset = c.day_resets_at ? ` - day resets ${fmtLocalTime(c.day_resets_at)}` : '';
-    return `${sum}allowed ${allowed}${reserve}${reset}`;
+    return `${head}${reserve}${reset}`;
   };
 
   /** The plan chip shown on a card. */
@@ -170,7 +193,18 @@ export default function Quota() {
   };
 
   /**
-   * The status chip(s): PARKED / STALE / pace.
+   * The v1 wallet's own HALTED flag (the governor halted the wallet).
+   *
+   * A parked wallet is grey, not halted, so the chip only fires when the
+   * wallet is NOT parked.
+   */
+  const isHalted = (name: string): boolean => {
+    const w = feed()?.wallets?.[name as 'MAIN' | 'MM' | 'BACKUP'];
+    return w?.halted === true;
+  };
+
+  /**
+   * The status chip(s): PARKED / HALTED / STALE / pace.
    *
    * A parked AND stale wallet shows both chips — parking and staleness are
    * different facts and the owner needs to see each.
@@ -180,6 +214,7 @@ export default function Quota() {
   ): Array<{ label: string; tone: 'drain' | 'warn' | 'ok' }> => {
     const chips: Array<{ label: string; tone: 'drain' | 'warn' | 'ok' }> = [];
     if (c.parked) chips.push({ label: 'PARKED', tone: 'drain' });
+    if (isHalted(c.name) && !c.parked) chips.push({ label: 'HALTED', tone: 'warn' });
     if (c.stale) chips.push({ label: 'STALE', tone: 'warn' });
     if (c.pace === 'FAST') chips.push({ label: 'FAST', tone: 'warn' });
     else if (c.pace === 'SLOW') chips.push({ label: 'SLOW', tone: 'ok' });
@@ -194,8 +229,8 @@ export default function Quota() {
         <div>
           <h1>Retena quota</h1>
           <div class="wc-breadcrumb">
-            <Show when={feed()?.polled_at} fallback="updated -- - auto every 15 min">
-              updated {fmtLocalTime(feed()!.polled_at)} - auto every 15 min
+            <Show when={feed()?.polled_at} fallback="updated -- - auto every 30 s">
+              updated {fmtLocalTime(feed()!.polled_at)} - auto every 30 s
             </Show>
           </div>
         </div>
@@ -425,7 +460,7 @@ export default function Quota() {
               </div>
 
               <footer class="pq-footer">
-                Public keyless feed - auto-refresh 15 min - no accounts or tokens on device
+                Public keyless feed - auto-refresh 30 s - no accounts or tokens on device
               </footer>
             </>
           )}

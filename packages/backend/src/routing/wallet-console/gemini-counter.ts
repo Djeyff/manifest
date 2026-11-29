@@ -69,26 +69,37 @@ export function ownerDayKey(at: Date, timeZone = OWNER_TIMEZONE): string {
 /**
  * The timestamp of one ledger row.
  *
- * The ledger CSV itself carries no timestamp column, so each row is stamped
- * by the mtime of its per-run JSON file (`runs/<task>__<model>.json`), which
- * the run harness wrote when the run finished. Rows with no run file fall
- * back to the ledger's own mtime.
+ * The ledger CSV carries no timestamp column, so each row is stamped by its
+ * per-run JSON file (`runs/<task>__<model>.json`): a timestamp field inside
+ * that file when it has one, else the file's own mtime.
+ *
+ * A row with NO resolvable run timestamp has NO time at all — it is never
+ * counted in today / 5h / week (it stays in `runs_scanned` only). The
+ * ledger's own mtime is NEVER used as a row's time: that would stamp a
+ * file-less row with "now" and inflate the counter.
  */
-function rowTimestamp(
-  runsDir: string,
-  taskId: string,
-  model: string,
-  ledgerMtimeMs: number,
-): number {
-  if (taskId && model) {
-    const candidate = join(runsDir, `${taskId}__${model}.json`);
-    try {
-      if (existsSync(candidate)) return statSync(candidate).mtimeMs;
-    } catch {
-      /* fall through to the ledger mtime */
+function rowTimestamp(runsDir: string, taskId: string, model: string): number | null {
+  if (!taskId || !model) return null;
+  const candidate = join(runsDir, `${taskId}__${model}.json`);
+  try {
+    if (!existsSync(candidate)) return null;
+    const raw = readFileSync(candidate, 'utf8');
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    for (const key of ['timestamp', 'at', 'finished_at', 'completed_at', 'started_at']) {
+      const value = parsed[key];
+      if (typeof value === 'string' && value.trim() !== '') {
+        const ms = Date.parse(value);
+        if (Number.isFinite(ms)) return ms;
+      }
+      if (typeof value === 'number' && Number.isFinite(value)) {
+        // Epoch seconds (the governor's own convention) or milliseconds.
+        return value > 1e11 ? value : value * 1000;
+      }
     }
+    return statSync(candidate).mtimeMs;
+  } catch {
+    return null;
   }
-  return ledgerMtimeMs;
 }
 
 /** Read the Gemini counter from the RET-808 run ledger. Never throws. */
@@ -109,24 +120,19 @@ export function readGeminiCounter(
   let raw: string;
   try {
     raw = readFileSync(ledgerPath, 'utf8');
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    return { ...empty, note: `gemini run ledger unreadable at ${ledgerPath}: ${reason}` };
+  } catch {
+    // The PUBLIC keyless feed never carries a server path or an errno —
+    // only a generic state. The path stays in the server logs.
+    return { ...empty, note: 'Gemini run ledger not mounted' };
   }
   const lines = raw.split('\n').filter((line) => line.trim() !== '');
   if (lines.length < 2) {
-    return { ...empty, note: `gemini run ledger at ${ledgerPath} carries no rows` };
+    return { ...empty, note: 'Gemini run ledger carries no rows' };
   }
   const header = splitCsv(lines[0]);
   const taskIdx = header.indexOf('task_id');
   const modelIdx = header.indexOf('model');
   const runsDir = join(ledgerPath, '..', 'runs');
-  let ledgerMtimeMs = nowMs;
-  try {
-    ledgerMtimeMs = statSync(ledgerPath).mtimeMs;
-  } catch {
-    /* keep nowMs */
-  }
 
   const now = new Date(nowMs);
   const todayKey = ownerDayKey(now, timeZone);
@@ -134,13 +140,20 @@ export function readGeminiCounter(
   let fiveH = 0;
   let week = 0;
   let scanned = 0;
+  let withoutTimestamp = 0;
   let lastRunMs: number | null = null;
   for (const line of lines.slice(1)) {
     const cells = splitCsv(line);
     const taskId = taskIdx >= 0 ? (cells[taskIdx] ?? '') : '';
     const model = modelIdx >= 0 ? (cells[modelIdx] ?? '') : '';
-    const atMs = rowTimestamp(runsDir, taskId, model, ledgerMtimeMs);
     scanned += 1;
+    const atMs = rowTimestamp(runsDir, taskId, model);
+    // A row with no resolvable run timestamp has no time: it is scanned but
+    // NEVER counted (the ledger's own mtime is not the row's time).
+    if (atMs === null) {
+      withoutTimestamp += 1;
+      continue;
+    }
     if (atMs > nowMs) continue; // a clock-skewed future stamp never counts
     if (lastRunMs === null || atMs > lastRunMs) lastRunMs = atMs;
     if (ownerDayKey(new Date(atMs), timeZone) === todayKey) today += 1;
@@ -154,6 +167,6 @@ export function readGeminiCounter(
     last_run_at: lastRunMs === null ? null : new Date(lastRunMs).toISOString(),
     runs_scanned: scanned,
     available: true,
-    note: null,
+    note: withoutTimestamp > 0 ? `${withoutTimestamp} ledger rows without a run timestamp` : null,
   };
 }
