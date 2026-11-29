@@ -171,10 +171,16 @@ export default function Quota() {
       terms.push(c.rollover_pct);
     }
     const allowed = c.allowed_today_pct;
-    const sum = terms.reduce((a, b) => a + b, 0);
-    const holds = allowed !== null && parts.length > 0 && Math.abs(sum - allowed) < 0.05;
+    // The equation must hold AS PRINTED: the owner reads the rounded terms,
+    // so the check is done on the printed (1 dp) values — a raw sum that
+    // only holds before rounding would still read as a false equation
+    // ("10.0 + 4.3 + 11.4 = 25.6").
+    const printedSum = terms.reduce((a, b) => a + Number(b.toFixed(1)), 0);
+    const printedAllowed = allowed === null ? null : Number(allowed.toFixed(1));
+    const holds =
+      printedAllowed !== null && parts.length > 0 && Math.abs(printedSum - printedAllowed) < 0.05;
     const head = holds
-      ? `${parts.join(' + ')} = allowed ${allowed!.toFixed(1)}%`
+      ? `${parts.join(' + ')} = allowed ${printedAllowed!.toFixed(1)}%`
       : `${parts.join(' + ')}${parts.length ? ' · ' : ''}allowed ${
           allowed === null ? '--' : `${allowed.toFixed(1)}%`
         }${allowed === null ? '' : ' (governor line)'}`;

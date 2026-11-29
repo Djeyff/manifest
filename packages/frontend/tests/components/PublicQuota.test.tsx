@@ -443,6 +443,34 @@ describe('Quota card maths on the LIVE governor shape (RET-811-F1)', () => {
     expect(caption).toContain('governor line');
   });
 
+  it('never prints an equation that does not hold AS PRINTED (rounding)', async () => {
+    // raw terms sum to allowed, but the PRINTED (1 dp) terms do not:
+    // 10.0 + 4.3 + 11.4 = 25.7 != 25.6 — the owner must not read that.
+    stubFeed(
+      withMain({
+        base_pct: 10,
+        reserve_today_pct: 4.285714,
+        rollover_pct: 11.355708,
+        allowed_today_pct: 25.641422,
+      }),
+    );
+    render(() => (
+      <MetaProvider>
+        <Quota />
+      </MetaProvider>
+    ));
+    await waitFor(() => expect(screen.getByText('MAIN')).toBeTruthy());
+
+    const caption =
+      document.querySelector('section[data-wallet="MAIN"] .pq-bar__caption')?.textContent ?? '';
+    expect(caption).toContain('10.0% base');
+    expect(caption).toContain('4.3% reserve');
+    expect(caption).toContain('11.4% rollover');
+    expect(caption).not.toContain('= allowed');
+    expect(caption).toContain('allowed 25.6%');
+    expect(caption).toContain('governor line');
+  });
+
   it('prints the equation only when the terms sum to the allowed line', async () => {
     stubFeed(
       withMain({ ...liveMain, allowed_today_pct: 10 + 4.285714 + 10.601459 }),
