@@ -46,13 +46,13 @@
             "parked": false,
             "read_at": "2026-11-29T23:35:54Z",
             "read_source": "live provider quota read",
-            "reason": "day-start left 74.4865% (week_left 74.0000% + spent today 0.4865%) - owner floor 61.4286% (4 day(s) after today x 10.0000% base + 5 reserve day(s) incl today x 4.2857%) = room 13.0579%; spendable 13.0579% (base 10.0000% + carry 0.0000% (ledger-chain) = 10.0000% is informational only, not a ceiling; unlocked reserve 0.0000%), left today 12.5714%"
+            "reason": "redacted for the public fixture"
           },
           "v41_spendable_today_pct": 13.057931,
           "v41_parked": false,
           "v41_park_directive": {
             "park": false,
-            "reason": "spendable allowance above zero"
+            "reason": "redacted for the public fixture"
           },
           "v42_provider_truth": {
             "week_left_now_pct": 74.0,
@@ -75,7 +75,7 @@
             "parked": false,
             "read_at": "2026-11-29T23:35:54Z",
             "read_source": "live provider quota read",
-            "reason": "day-start left 74.4865% (week_left 74.0000% + spent today 0.4865%) - owner floor 61.4286% (4 day(s) after today x 10.0000% base + 5 reserve day(s) incl today x 4.2857%) = room 13.0579%; spendable 13.0579% (base 10.0000% + carry 0.0000% (ledger-chain) = 10.0000% is informational only, not a ceiling; unlocked reserve 0.0000%), left today 12.5714%"
+            "reason": "redacted for the public fixture"
           },
           "v42_spendable_today_pct": 13.057931,
           "v42_left_today_pct": 12.571429,
@@ -88,7 +88,7 @@
           "v42_parked": false,
           "v42_park_directive": {
             "park": false,
-            "reason": "spendable allowance above zero"
+            "reason": "redacted for the public fixture"
           },
           "rollover_source": "ledger-chain",
           "prior_spend_pct": 40.140172,
@@ -101,14 +101,14 @@
           "day_number": 3,
           "anchor": {
             "anchor_epoch": 1796425990.0,
-            "source": "codexbar-port",
+            "source": "redacted for the public fixture",
             "stale": false,
-            "note": "codexbar-port provider weekly reset 2026-12-04T23:13:10Z (codexbar-port:gateway-snapshot, label RCR)"
+            "note": "redacted for the public fixture"
           },
           "accrued_at_lift_pct": null,
           "reserve_released_pct": 0.0,
           "reserve_pct_counter_route": null,
-          "release_stage": "RET-670-V4.2 owner-chained daily allowance (room = day-start left - owner floor; explicit unlocked reserve is additive; the reserve stays LOCKED otherwise; binding dimension: line)",
+          "release_stage": "RET-670-V4.2 owner-chained daily allowance (redacted for the public fixture)",
           "final_hour": false,
           "reserved_pct": 0.0,
           "reservation_holds": 0,
@@ -125,14 +125,7 @@
           "pool_ok": true,
           "capped_by_floor": null,
           "reasons": [
-            "V4.2 owner-chained: day-start week_left 74.0000% - floor 61.4286% (4 day(s) after today x 10.0000%) = 13.0579% room; spendable 13.0579% (base 10.0000% + rollover 0.0000% = 10.0000% is informational only, not a ceiling; v4 line was 13.0579%)",
-            "DAY ANCHOR 2026-12-04T23:13:10.983Z (provider-clocks.json weekly_reset_at): wallet week starts 2026-11-27T23:13:10Z -> ration day 3/7; the next day unlocks 2026-11-30T23:13:10Z",
-            "OWNER-V4 cross-check (NOT a second cap): base 10.0000% + rollover 0.0000% (ledger-chain) = 10.0000%; published owner-chained allowance 13.0579%; today's reserve 4.2857% is LOCKED OUT of the usable slice (owner unlock for THIS day: no)",
-            "LOCKED reserve (display only, cumulative): 12.8571% (3 day(s) x 4.2857142857%/day) -- never spent without an explicit owner unlock",
-            "rollover 0.0000% replayed from the gateway ledger over 2 finished anchor-day(s) (replayed 2 finished anchor-day(s))",
-            "provider-own week-left seed for the same day: 3.0579%",
-            "binding dimension: line (weekly 74.0000% left, 5h 17.4000% of week left)",
-            "LEDGER REPLAY DISAGREEMENT: ledger replay disagrees by 14.6267 point(s) (provider counter week spend 26.0000% vs ledger replay week spend 40.6267%, signed delta -14.6267, basis ledger-replay); the published allowance is the OWNER-RULE number (provider read), the ledger replay is the cross-check"
+            "redacted for the public fixture"
           ]
         }
       },
@@ -176,13 +169,13 @@
             "parked": false,
             "read_at": "2026-11-29T23:35:54Z",
             "read_source": "live provider quota read",
-            "reason": "day-start left 45.1891% (week_left 45.0000% + spent today 0.1891%) - owner floor 18.5714% (1 day(s) after today x 10.0000% base + 2 reserve day(s) incl today x 4.2857%) = room 26.6176%; spendable 26.6176% (base 10.0000% + carry 19.1491% (ledger-chain) = 29.1491% is informational only, not a ceiling; unlocked reserve 0.0000%), left today 26.4286%"
+            "reason": "redacted for the public fixture"
           },
           "v41_spendable_today_pct": 26.617632,
           "v41_parked": false,
           "v41_park_directive": {
             "park": false,
-            "reason": "spendable allowance above zero"
+            "reason": "redacted for the public fixture"
           },
           "v42_provider_truth": {
             "week_left_now_pct": 45.0,
@@ -205,7 +198,7 @@
             "parked": false,
             "read_at": "2026-11-29T23:35:54Z",
             "read_source": "live provider quota read",
-            "reason": "day-start left 45.1891% (week_left 45.0000% + spent today 0.1891%) - owner floor 18.5714% (1 day(s) after today x 10.0000% base + 2 reserve day(s) incl today x 4.2857%) = room 26.6176%; spendable 26.6176% (base 10.0000% + carry 19.1491% (ledger-chain) = 29.1491% is informational only, not a ceiling; unlocked reserve 0.0000%), left today 26.4286%"
+            "reason": "redacted for the public fixture"
           },
           "v42_spendable_today_pct": 26.617632,
           "v42_left_today_pct": 26.428571,
@@ -218,7 +211,7 @@
           "v42_parked": false,
           "v42_park_directive": {
             "park": false,
-            "reason": "spendable allowance above zero"
+            "reason": "redacted for the public fixture"
           },
           "rollover_source": "ledger-chain",
           "prior_spend_pct": 52.479591,
@@ -231,14 +224,14 @@
           "day_number": 6,
           "anchor": {
             "anchor_epoch": 1796165053.0,
-            "source": "codexbar-port",
+            "source": "redacted for the public fixture",
             "stale": false,
-            "note": "codexbar-port provider weekly reset 2026-12-01T22:44:13Z (codexbar-port:gateway-snapshot, label RCR Backup)"
+            "note": "redacted for the public fixture"
           },
           "accrued_at_lift_pct": null,
           "reserve_released_pct": 0.0,
           "reserve_pct_counter_route": null,
-          "release_stage": "RET-670-V4.2 owner-chained daily allowance (room = day-start left - owner floor; explicit unlocked reserve is additive; the reserve stays LOCKED otherwise; binding dimension: 5h)",
+          "release_stage": "RET-670-V4.2 owner-chained daily allowance (redacted for the public fixture)",
           "final_hour": false,
           "reserved_pct": 0.0,
           "reservation_holds": 0,
@@ -255,14 +248,7 @@
           "pool_ok": true,
           "capped_by_floor": null,
           "reasons": [
-            "V4.2 owner-chained: day-start week_left 45.0000% - floor 18.5714% (1 day(s) after today x 10.0000%) = 26.6176% room; spendable 26.6176% (base 10.0000% + rollover 19.1491% = 29.1491% is informational only, not a ceiling; v4 line was 26.6176%)",
-            "DAY ANCHOR 2026-12-01T22:44:13.960Z (provider-clocks.json weekly_reset_at): wallet week starts 2026-11-24T22:44:13Z -> ration day 6/7; the next day unlocks 2026-11-30T22:44:13Z",
-            "OWNER-V4 cross-check (NOT a second cap): base 10.0000% + rollover 19.1491% (ledger-chain) = 29.1491%; published owner-chained allowance 26.6176%; today's reserve 4.2857% is LOCKED OUT of the usable slice (owner unlock for THIS day: no)",
-            "LOCKED reserve (display only, cumulative): 25.7143% (6 day(s) x 4.2857142857%/day) -- never spent without an explicit owner unlock",
-            "rollover 19.1491% replayed from the gateway ledger over 5 finished anchor-day(s) (replayed 5 finished anchor-day(s))",
-            "provider-own week-left seed for the same day: 16.6176%",
-            "binding dimension: 5h (weekly 45.0000% left, 5h 19.6000% of week left)",
-            "LEDGER REPLAY DISAGREEMENT: ledger replay disagrees by 2.3313 point(s) (provider counter week spend 55.0000% vs ledger replay week spend 52.6687%, signed delta 2.3313, basis ledger-replay); the published allowance is the OWNER-RULE number (provider read), the ledger replay is the cross-check"
+            "redacted for the public fixture"
           ]
         }
       },
@@ -306,13 +292,13 @@
             "parked": true,
             "read_at": "2026-11-29T23:35:54Z",
             "read_source": "live provider quota read",
-            "reason": "day-start left 100.6467% (week_left 85.0000% + spent today 15.6467%) - owner floor 90.0000% (6 day(s) after today x 10.0000% base + 7 reserve day(s) incl today x 4.2857%) = room 10.6467%; spendable 14.9324% (base 10.0000% + carry 0.0000% (ledger-chain) = 14.2857% is informational only, not a ceiling; unlocked reserve 4.2857%), left today -0.7143%; PARKED for today: the published left today is <= 0 (released at the wallet's own next day flip)"
+            "reason": "redacted for the public fixture"
           },
           "v41_spendable_today_pct": 14.932441,
           "v41_parked": true,
           "v41_park_directive": {
             "park": true,
-            "reason": "day-start left 100.6467% (week_left 85.0000% + spent today 15.6467%) - owner floor 90.0000% (6 day(s) after today x 10.0000% base + 7 reserve day(s) incl today x 4.2857%) = room 10.6467%; spendable 14.9324% (base 10.0000% + carry 0.0000% (ledger-chain) = 14.2857% is informational only, not a ceiling; unlocked reserve 4.2857%), left today -0.7143%; PARKED for today: the published left today is <= 0 (released at the wallet's own next day flip)"
+            "reason": "redacted for the public fixture"
           },
           "v42_provider_truth": {
             "week_left_now_pct": 85.0,
@@ -335,7 +321,7 @@
             "parked": true,
             "read_at": "2026-11-29T23:35:54Z",
             "read_source": "live provider quota read",
-            "reason": "day-start left 100.6467% (week_left 85.0000% + spent today 15.6467%) - owner floor 90.0000% (6 day(s) after today x 10.0000% base + 7 reserve day(s) incl today x 4.2857%) = room 10.6467%; spendable 14.9324% (base 10.0000% + carry 0.0000% (ledger-chain) = 14.2857% is informational only, not a ceiling; unlocked reserve 4.2857%), left today -0.7143%; PARKED for today: the published left today is <= 0 (released at the wallet's own next day flip)"
+            "reason": "redacted for the public fixture"
           },
           "v42_spendable_today_pct": 14.932441,
           "v42_left_today_pct": -0.714286,
@@ -348,7 +334,7 @@
           "v42_parked": true,
           "v42_park_directive": {
             "park": true,
-            "reason": "day-start left 100.6467% (week_left 85.0000% + spent today 15.6467%) - owner floor 90.0000% (6 day(s) after today x 10.0000% base + 7 reserve day(s) incl today x 4.2857%) = room 10.6467%; spendable 14.9324% (base 10.0000% + carry 0.0000% (ledger-chain) = 14.2857% is informational only, not a ceiling; unlocked reserve 4.2857%), left today -0.7143%; PARKED for today: the published left today is <= 0 (released at the wallet's own next day flip)"
+            "reason": "redacted for the public fixture"
           },
           "rollover_source": "ledger-chain",
           "prior_spend_pct": 0.0,
@@ -361,14 +347,14 @@
           "day_number": 1,
           "anchor": {
             "anchor_epoch": 1796558415.0,
-            "source": "provider-own (audit t_04608ce9 finding #4, provider feed; owner app read 'Resets in 12 hr 2 min' @ 2026-11-22T00:08Z)",
+            "source": "redacted for the public fixture",
             "stale": false,
-            "note": "owner anchor 2026-11-22T12:00:15Z elapsed -> +7d cadence"
+            "note": "redacted for the public fixture"
           },
           "accrued_at_lift_pct": null,
           "reserve_released_pct": 0.0,
           "reserve_pct_counter_route": null,
-          "release_stage": "RET-670-V4.2 owner-chained daily allowance (room = day-start left - owner floor; explicit unlocked reserve is additive; the reserve stays LOCKED otherwise; binding dimension: line)",
+          "release_stage": "RET-670-V4.2 owner-chained daily allowance (redacted for the public fixture)",
           "final_hour": false,
           "reserved_pct": 0.0,
           "reservation_holds": 0,
@@ -385,16 +371,7 @@
           "pool_ok": true,
           "capped_by_floor": null,
           "reasons": [
-            "V4.2 owner-chained: day-start week_left 85.0000% - floor 90.0000% (6 day(s) after today x 10.0000%) = 10.6467% room; spendable 14.9324% (base 10.0000% + rollover 0.0000% = 14.2857% is informational only, not a ceiling; v4 line was 14.9324%)",
-            "VERDICT: published left today -0.714286% <= 0 -> HALT (allow=False); exactly zero spendable = parked",
-            "PARK DIRECTIVE: the wallet is out of TODAY's owner room (published left <= 0) -> park until its own next day flip",
-            "DAY ANCHOR 2026-12-06T12:06:01.860Z (provider-clocks.json weekly_reset_at): wallet week starts 2026-11-29T12:06:01Z -> ration day 1/7; the next day unlocks 2026-11-30T12:06:01Z",
-            "OWNER-V4 cross-check (NOT a second cap): base 10.0000% + rollover 0.0000% (ledger-chain) = 14.2857%; published owner-chained allowance 14.9324%; today's reserve 4.2857% is LOCKED OUT of the usable slice (owner unlock for THIS day: GRANTED)",
-            "LOCKED reserve (display only, cumulative): 4.2857% (1 day(s) x 4.2857142857%/day) -- never spent without an explicit owner unlock",
-            "rollover 0.0000% replayed from the gateway ledger over 0 finished anchor-day(s) (replayed 0 finished anchor-day(s))",
-            "provider-own week-left seed for the same day: 0.6467%",
-            "binding dimension: line (weekly 85.0000% left, 5h n/a of week left)",
-            "LEDGER REPLAY DISAGREEMENT: ledger replay disagrees by 0.6467 point(s) (provider counter week spend 15.0000% vs ledger replay week spend 15.6467%, signed delta -0.6467, basis day-1-mixed-basis); the published allowance is the OWNER-RULE number (provider read), the ledger replay is the cross-check"
+            "redacted for the public fixture"
           ]
         }
       }
@@ -441,13 +418,13 @@
           "parked": false,
           "read_at": "2026-11-29T23:35:54Z",
           "read_source": "live provider quota read",
-          "reason": "day-start left 74.4865% (week_left 74.0000% + spent today 0.4865%) - owner floor 61.4286% (4 day(s) after today x 10.0000% base + 5 reserve day(s) incl today x 4.2857%) = room 13.0579%; spendable 13.0579% (base 10.0000% + carry 0.0000% (ledger-chain) = 10.0000% is informational only, not a ceiling; unlocked reserve 0.0000%), left today 12.5714%"
+          "reason": "redacted for the public fixture"
         },
         "v41_spendable_today_pct": 13.057931,
         "v41_parked": false,
         "v41_park_directive": {
           "park": false,
-          "reason": "spendable allowance above zero"
+          "reason": "redacted for the public fixture"
         },
         "v42_provider_truth": {
           "week_left_now_pct": 74.0,
@@ -470,7 +447,7 @@
           "parked": false,
           "read_at": "2026-11-29T23:35:54Z",
           "read_source": "live provider quota read",
-          "reason": "day-start left 74.4865% (week_left 74.0000% + spent today 0.4865%) - owner floor 61.4286% (4 day(s) after today x 10.0000% base + 5 reserve day(s) incl today x 4.2857%) = room 13.0579%; spendable 13.0579% (base 10.0000% + carry 0.0000% (ledger-chain) = 10.0000% is informational only, not a ceiling; unlocked reserve 0.0000%), left today 12.5714%"
+          "reason": "redacted for the public fixture"
         },
         "v42_spendable_today_pct": 13.057931,
         "v42_left_today_pct": 12.571429,
@@ -483,7 +460,7 @@
         "v42_parked": false,
         "v42_park_directive": {
           "park": false,
-          "reason": "spendable allowance above zero"
+          "reason": "redacted for the public fixture"
         },
         "rollover_source": "ledger-chain",
         "prior_spend_pct": 40.140172,
@@ -496,14 +473,14 @@
         "day_number": 3,
         "anchor": {
           "anchor_epoch": 1796425990.0,
-          "source": "codexbar-port",
+          "source": "redacted for the public fixture",
           "stale": false,
-          "note": "codexbar-port provider weekly reset 2026-12-04T23:13:10Z (codexbar-port:gateway-snapshot, label RCR)"
+          "note": "redacted for the public fixture"
         },
         "accrued_at_lift_pct": null,
         "reserve_released_pct": 0.0,
         "reserve_pct_counter_route": null,
-        "release_stage": "RET-670-V4.2 owner-chained daily allowance (room = day-start left - owner floor; explicit unlocked reserve is additive; the reserve stays LOCKED otherwise; binding dimension: line)",
+        "release_stage": "RET-670-V4.2 owner-chained daily allowance (redacted for the public fixture)",
         "final_hour": false,
         "reserved_pct": 0.0,
         "reservation_holds": 0,
@@ -520,14 +497,7 @@
         "pool_ok": true,
         "capped_by_floor": null,
         "reasons": [
-          "V4.2 owner-chained: day-start week_left 74.0000% - floor 61.4286% (4 day(s) after today x 10.0000%) = 13.0579% room; spendable 13.0579% (base 10.0000% + rollover 0.0000% = 10.0000% is informational only, not a ceiling; v4 line was 13.0579%)",
-          "DAY ANCHOR 2026-12-04T23:13:10.983Z (provider-clocks.json weekly_reset_at): wallet week starts 2026-11-27T23:13:10Z -> ration day 3/7; the next day unlocks 2026-11-30T23:13:10Z",
-          "OWNER-V4 cross-check (NOT a second cap): base 10.0000% + rollover 0.0000% (ledger-chain) = 10.0000%; published owner-chained allowance 13.0579%; today's reserve 4.2857% is LOCKED OUT of the usable slice (owner unlock for THIS day: no)",
-          "LOCKED reserve (display only, cumulative): 12.8571% (3 day(s) x 4.2857142857%/day) -- never spent without an explicit owner unlock",
-          "rollover 0.0000% replayed from the gateway ledger over 2 finished anchor-day(s) (replayed 2 finished anchor-day(s))",
-          "provider-own week-left seed for the same day: 3.0579%",
-          "binding dimension: line (weekly 74.0000% left, 5h 17.4000% of week left)",
-          "LEDGER REPLAY DISAGREEMENT: ledger replay disagrees by 14.6267 point(s) (provider counter week spend 26.0000% vs ledger replay week spend 40.6267%, signed delta -14.6267, basis ledger-replay); the published allowance is the OWNER-RULE number (provider read), the ledger replay is the cross-check"
+          "redacted for the public fixture"
         ]
       }
     },
@@ -571,13 +541,13 @@
           "parked": false,
           "read_at": "2026-11-29T23:35:54Z",
           "read_source": "live provider quota read",
-          "reason": "day-start left 45.1891% (week_left 45.0000% + spent today 0.1891%) - owner floor 18.5714% (1 day(s) after today x 10.0000% base + 2 reserve day(s) incl today x 4.2857%) = room 26.6176%; spendable 26.6176% (base 10.0000% + carry 19.1491% (ledger-chain) = 29.1491% is informational only, not a ceiling; unlocked reserve 0.0000%), left today 26.4286%"
+          "reason": "redacted for the public fixture"
         },
         "v41_spendable_today_pct": 26.617632,
         "v41_parked": false,
         "v41_park_directive": {
           "park": false,
-          "reason": "spendable allowance above zero"
+          "reason": "redacted for the public fixture"
         },
         "v42_provider_truth": {
           "week_left_now_pct": 45.0,
@@ -600,7 +570,7 @@
           "parked": false,
           "read_at": "2026-11-29T23:35:54Z",
           "read_source": "live provider quota read",
-          "reason": "day-start left 45.1891% (week_left 45.0000% + spent today 0.1891%) - owner floor 18.5714% (1 day(s) after today x 10.0000% base + 2 reserve day(s) incl today x 4.2857%) = room 26.6176%; spendable 26.6176% (base 10.0000% + carry 19.1491% (ledger-chain) = 29.1491% is informational only, not a ceiling; unlocked reserve 0.0000%), left today 26.4286%"
+          "reason": "redacted for the public fixture"
         },
         "v42_spendable_today_pct": 26.617632,
         "v42_left_today_pct": 26.428571,
@@ -613,7 +583,7 @@
         "v42_parked": false,
         "v42_park_directive": {
           "park": false,
-          "reason": "spendable allowance above zero"
+          "reason": "redacted for the public fixture"
         },
         "rollover_source": "ledger-chain",
         "prior_spend_pct": 52.479591,
@@ -626,14 +596,14 @@
         "day_number": 6,
         "anchor": {
           "anchor_epoch": 1796165053.0,
-          "source": "codexbar-port",
+          "source": "redacted for the public fixture",
           "stale": false,
-          "note": "codexbar-port provider weekly reset 2026-12-01T22:44:13Z (codexbar-port:gateway-snapshot, label RCR Backup)"
+          "note": "redacted for the public fixture"
         },
         "accrued_at_lift_pct": null,
         "reserve_released_pct": 0.0,
         "reserve_pct_counter_route": null,
-        "release_stage": "RET-670-V4.2 owner-chained daily allowance (room = day-start left - owner floor; explicit unlocked reserve is additive; the reserve stays LOCKED otherwise; binding dimension: 5h)",
+        "release_stage": "RET-670-V4.2 owner-chained daily allowance (redacted for the public fixture)",
         "final_hour": false,
         "reserved_pct": 0.0,
         "reservation_holds": 0,
@@ -650,14 +620,7 @@
         "pool_ok": true,
         "capped_by_floor": null,
         "reasons": [
-          "V4.2 owner-chained: day-start week_left 45.0000% - floor 18.5714% (1 day(s) after today x 10.0000%) = 26.6176% room; spendable 26.6176% (base 10.0000% + rollover 19.1491% = 29.1491% is informational only, not a ceiling; v4 line was 26.6176%)",
-          "DAY ANCHOR 2026-12-01T22:44:13.960Z (provider-clocks.json weekly_reset_at): wallet week starts 2026-11-24T22:44:13Z -> ration day 6/7; the next day unlocks 2026-11-30T22:44:13Z",
-          "OWNER-V4 cross-check (NOT a second cap): base 10.0000% + rollover 19.1491% (ledger-chain) = 29.1491%; published owner-chained allowance 26.6176%; today's reserve 4.2857% is LOCKED OUT of the usable slice (owner unlock for THIS day: no)",
-          "LOCKED reserve (display only, cumulative): 25.7143% (6 day(s) x 4.2857142857%/day) -- never spent without an explicit owner unlock",
-          "rollover 19.1491% replayed from the gateway ledger over 5 finished anchor-day(s) (replayed 5 finished anchor-day(s))",
-          "provider-own week-left seed for the same day: 16.6176%",
-          "binding dimension: 5h (weekly 45.0000% left, 5h 19.6000% of week left)",
-          "LEDGER REPLAY DISAGREEMENT: ledger replay disagrees by 2.3313 point(s) (provider counter week spend 55.0000% vs ledger replay week spend 52.6687%, signed delta 2.3313, basis ledger-replay); the published allowance is the OWNER-RULE number (provider read), the ledger replay is the cross-check"
+          "redacted for the public fixture"
         ]
       }
     },
@@ -701,13 +664,13 @@
           "parked": true,
           "read_at": "2026-11-29T23:35:54Z",
           "read_source": "live provider quota read",
-          "reason": "day-start left 100.6467% (week_left 85.0000% + spent today 15.6467%) - owner floor 90.0000% (6 day(s) after today x 10.0000% base + 7 reserve day(s) incl today x 4.2857%) = room 10.6467%; spendable 14.9324% (base 10.0000% + carry 0.0000% (ledger-chain) = 14.2857% is informational only, not a ceiling; unlocked reserve 4.2857%), left today -0.7143%; PARKED for today: the published left today is <= 0 (released at the wallet's own next day flip)"
+          "reason": "redacted for the public fixture"
         },
         "v41_spendable_today_pct": 14.932441,
         "v41_parked": true,
         "v41_park_directive": {
           "park": true,
-          "reason": "day-start left 100.6467% (week_left 85.0000% + spent today 15.6467%) - owner floor 90.0000% (6 day(s) after today x 10.0000% base + 7 reserve day(s) incl today x 4.2857%) = room 10.6467%; spendable 14.9324% (base 10.0000% + carry 0.0000% (ledger-chain) = 14.2857% is informational only, not a ceiling; unlocked reserve 4.2857%), left today -0.7143%; PARKED for today: the published left today is <= 0 (released at the wallet's own next day flip)"
+          "reason": "redacted for the public fixture"
         },
         "v42_provider_truth": {
           "week_left_now_pct": 85.0,
@@ -730,7 +693,7 @@
           "parked": true,
           "read_at": "2026-11-29T23:35:54Z",
           "read_source": "live provider quota read",
-          "reason": "day-start left 100.6467% (week_left 85.0000% + spent today 15.6467%) - owner floor 90.0000% (6 day(s) after today x 10.0000% base + 7 reserve day(s) incl today x 4.2857%) = room 10.6467%; spendable 14.9324% (base 10.0000% + carry 0.0000% (ledger-chain) = 14.2857% is informational only, not a ceiling; unlocked reserve 4.2857%), left today -0.7143%; PARKED for today: the published left today is <= 0 (released at the wallet's own next day flip)"
+          "reason": "redacted for the public fixture"
         },
         "v42_spendable_today_pct": 14.932441,
         "v42_left_today_pct": -0.714286,
@@ -743,7 +706,7 @@
         "v42_parked": true,
         "v42_park_directive": {
           "park": true,
-          "reason": "day-start left 100.6467% (week_left 85.0000% + spent today 15.6467%) - owner floor 90.0000% (6 day(s) after today x 10.0000% base + 7 reserve day(s) incl today x 4.2857%) = room 10.6467%; spendable 14.9324% (base 10.0000% + carry 0.0000% (ledger-chain) = 14.2857% is informational only, not a ceiling; unlocked reserve 4.2857%), left today -0.7143%; PARKED for today: the published left today is <= 0 (released at the wallet's own next day flip)"
+          "reason": "redacted for the public fixture"
         },
         "rollover_source": "ledger-chain",
         "prior_spend_pct": 0.0,
@@ -756,14 +719,14 @@
         "day_number": 1,
         "anchor": {
           "anchor_epoch": 1796558415.0,
-          "source": "provider-own (audit t_04608ce9 finding #4, provider feed; owner app read 'Resets in 12 hr 2 min' @ 2026-11-22T00:08Z)",
+          "source": "redacted for the public fixture",
           "stale": false,
-          "note": "owner anchor 2026-11-22T12:00:15Z elapsed -> +7d cadence"
+          "note": "redacted for the public fixture"
         },
         "accrued_at_lift_pct": null,
         "reserve_released_pct": 0.0,
         "reserve_pct_counter_route": null,
-        "release_stage": "RET-670-V4.2 owner-chained daily allowance (room = day-start left - owner floor; explicit unlocked reserve is additive; the reserve stays LOCKED otherwise; binding dimension: line)",
+        "release_stage": "RET-670-V4.2 owner-chained daily allowance (redacted for the public fixture)",
         "final_hour": false,
         "reserved_pct": 0.0,
         "reservation_holds": 0,
@@ -780,16 +743,7 @@
         "pool_ok": true,
         "capped_by_floor": null,
         "reasons": [
-          "V4.2 owner-chained: day-start week_left 85.0000% - floor 90.0000% (6 day(s) after today x 10.0000%) = 10.6467% room; spendable 14.9324% (base 10.0000% + rollover 0.0000% = 14.2857% is informational only, not a ceiling; v4 line was 14.9324%)",
-          "VERDICT: published left today -0.714286% <= 0 -> HALT (allow=False); exactly zero spendable = parked",
-          "PARK DIRECTIVE: the wallet is out of TODAY's owner room (published left <= 0) -> park until its own next day flip",
-          "DAY ANCHOR 2026-12-06T12:06:01.860Z (provider-clocks.json weekly_reset_at): wallet week starts 2026-11-29T12:06:01Z -> ration day 1/7; the next day unlocks 2026-11-30T12:06:01Z",
-          "OWNER-V4 cross-check (NOT a second cap): base 10.0000% + rollover 0.0000% (ledger-chain) = 14.2857%; published owner-chained allowance 14.9324%; today's reserve 4.2857% is LOCKED OUT of the usable slice (owner unlock for THIS day: GRANTED)",
-          "LOCKED reserve (display only, cumulative): 4.2857% (1 day(s) x 4.2857142857%/day) -- never spent without an explicit owner unlock",
-          "rollover 0.0000% replayed from the gateway ledger over 0 finished anchor-day(s) (replayed 0 finished anchor-day(s))",
-          "provider-own week-left seed for the same day: 0.6467%",
-          "binding dimension: line (weekly 85.0000% left, 5h n/a of week left)",
-          "LEDGER REPLAY DISAGREEMENT: ledger replay disagrees by 0.6467 point(s) (provider counter week spend 15.0000% vs ledger replay week spend 15.6467%, signed delta -0.6467, basis day-1-mixed-basis); the published allowance is the OWNER-RULE number (provider read), the ledger replay is the cross-check"
+          "redacted for the public fixture"
         ]
       }
     }
@@ -805,17 +759,17 @@
       "accrued_at_lift_pct": null,
       "reserve_counter_route_pct": null,
       "day_number": 3,
-      "exempt": "admission auto-routed (model=auto -> no account -> gate skipped)",
-      "published_verdict": "governor raw (no inflation on this card)"
+      "exempt": "redacted for the public fixture",
+      "published_verdict": "redacted for the public fixture"
     }
   },
   "exempt_class": {
-    "class": "architect/coordinator turns",
+    "class": "redacted for the public fixture",
     "accounts": [
       "zai-max"
     ],
-    "mechanism": "admission auto-route (model=auto -> no account -> ration gate skipped)",
+    "mechanism": "redacted for the public fixture",
     "counted_separately": true,
-    "note": "exempt turns never consume the enforced accounts' daily slice; the enforced accounts below carry the worker traffic"
+    "note": "redacted for the public fixture"
   }
 }
