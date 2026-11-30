@@ -57,6 +57,16 @@ export interface RationDecision {
   spent_week_pct_counter?: number | null;
   /** Provider-seeded rollover (the seed, not the ledger-chain carry). */
   rollover_seed_pct?: number | null;
+  /** RET-670-V4.2 pod shape: the wallet's own next-day flip instant (ISO). */
+  own_day_flip_at?: string | null;
+  /** RET-670-V4.2 pod shape: the spendable line the v42 model publishes. */
+  v42_spendable_today_pct?: number | null;
+  /** RET-670-V4.2 pod shape: room left after the owner floor (% points). */
+  v42_room_pct?: number | null;
+  /** Older v41 spendable line (the fallback pair for v41_provider_truth.room_pct). */
+  v41_spendable_today_pct?: number | null;
+  /** RET-670-V4.2 pod shape: nested provider truth (only room_pct is read). */
+  v41_provider_truth?: { room_pct?: number | null } | null;
   drain_day?: boolean;
   drain_window?: boolean;
   day_index?: number;

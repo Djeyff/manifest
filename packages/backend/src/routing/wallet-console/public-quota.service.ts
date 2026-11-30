@@ -5,7 +5,7 @@ import { readFileSync, renameSync, writeFileSync } from 'fs';
 import { ZaiQuotaService } from '../zai-quota/zai-quota.service';
 import { ZaiQuotaSnapshot } from '../zai-quota/zai-quota-monitor';
 import { readGeminiCounter } from './gemini-counter';
-import { readRationState, type RationState } from './ration-state';
+import { readRationState, type RationDecision, type RationState } from './ration-state';
 import { readCompactionHealth, CompactionHealth } from './compaction-health';
 import { Wallet, WalletMember } from '../../entities/wallet.entity';
 import { WalletSettings } from '../../entities/wallet-settings.entity';
@@ -507,12 +507,22 @@ export class PublicQuotaService {
   }
 
   /**
-   * The wallet's OWN governor day terms (RET-811-F1 / D1).
+   * The wallet's OWN governor day terms (RET-811-F1 / D1, RET-811-F2).
    *
-   * On the LIVE governor shape the day's reserve is published as
+   * On the CHAINED governor shape the day's reserve is published as
    * `reserve_unlocked_pct` and the chained rollover as `rollover_seed_pct`
-   * (there is no `reserve_pct` / `rollover_pool_pct` to read). These are the
-   * governor's OWN numbers for THIS wallet's account — never computed here.
+   * (there is no `reserve_pct` / `rollover_pool_pct` to read). The POD copies
+   * of the ration file — what this process actually reads, since
+   * MANIFEST_RET670_RATION_FILE points at the recordings volume — publish
+   * the RET-670-V4.2 "room" shape instead: no chained fields at all, but
+   * `own_day_flip_at`, the `v42_spendable_today_pct` / `v42_room_pct` pair,
+   * and a top-level `rollover_pool_pct`. There the governor's own
+   * release_stage text states the model (room = day-start left - owner
+   * floor; the explicit unlocked reserve is ADDITIVE), so the unlocked
+   * reserve is the ONE subtraction the governor itself defines:
+   * spendable - room. 0.0 is a REAL value on both shapes (the reserve is
+   * fully room today) — kept, never turned into null. These are the
+   * governor's OWN numbers for THIS wallet's account — never invented here.
    */
   private governorDayTerms(
     ration: RationState,
@@ -523,9 +533,33 @@ export class PublicQuotaService {
     const decision = ration.accounts[account]?.decision ?? null;
     if (!decision) return { reserve: null, rollover: null };
     return {
-      reserve: decNum(decision.reserve_unlocked_pct),
-      rollover: decNum(decision.rollover_seed_pct),
+      // The chained field wins when the shape publishes it; the pod model's
+      // spendable - room is the fallback (RET-811-F2).
+      reserve: decNum(decision.reserve_unlocked_pct) ?? this.podUnlockedReserve(decision),
+      // The chained seed wins when published; the pod shape's top-level pool
+      // (0.0 included) is the fallback.
+      rollover: decNum(decision.rollover_seed_pct) ?? decNum(decision.rollover_pool_pct),
     };
+  }
+
+  /**
+   * The pod model's unlocked reserve: spendable - room (RET-811-F2).
+   *
+   * The ONE subtraction the governor's own release_stage text states for the
+   * RET-670-V4.2 "room" shape (spendable = room + explicit unlocked
+   * reserve). The v42 pair is read first; the v41 pair is the older nested
+   * fallback. The result is rounded to the governor's own 6-dp publication
+   * precision so the float subtraction never invents a 17-digit term. Null
+   * only when the decision carries no usable/room pair at all.
+   */
+  private podUnlockedReserve(decision: RationDecision): number | null {
+    const usable42 = decNum(decision.v42_spendable_today_pct);
+    const room42 = decNum(decision.v42_room_pct);
+    if (usable42 !== null && room42 !== null) return round(Math.max(0, usable42 - room42), 6);
+    const usable41 = decNum(decision.v41_spendable_today_pct);
+    const room41 = decNum(decision.v41_provider_truth?.room_pct);
+    if (usable41 !== null && room41 !== null) return round(Math.max(0, usable41 - room41), 6);
+    return null;
   }
 
   /**
@@ -543,6 +577,10 @@ export class PublicQuotaService {
     if (typeof decision.day_unlocks_at_iso === 'string') return decision.day_unlocks_at_iso;
     const epoch = decNum(decision.day_unlocks_at_iso);
     if (epoch !== null) return new Date(epoch * 1000).toISOString();
+    // RET-811-F2: the POD copies publish the wallet's own next-day flip
+    // instant instead of the chained unlock instant. Both are ISO strings;
+    // null only when the decision carries neither.
+    if (typeof decision.own_day_flip_at === 'string') return decision.own_day_flip_at;
     return null;
   }
 
