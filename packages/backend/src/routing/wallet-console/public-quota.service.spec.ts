@@ -529,4 +529,206 @@ describe('PublicQuotaService (ret500-nodupe)', () => {
       );
     });
   });
+
+  /**
+   * RET-811-F2 — the POD ration shape (RET-670-V4.2 "room" model).
+   *
+   * The pod reads MANIFEST_RET670_RATION_FILE=/data/request-recordings/
+   * ret670-ration.json — the gateway-side governor's OWN copy. It carries NO
+   * day_unlocks_at_iso / reserve_unlocked_pct / rollover_seed_pct; it
+   * publishes own_day_flip_at, the v42 spendable/room pair, and a top-level
+   * rollover_pool_pct. The fixture is a byte copy of the node file at
+   * 2026-11-29T23:36:03Z — the copy that made the rollout t_6e2ae4fb (run
+   * 5405) probes red. v2 must read the POD copy too (architect decision B).
+   */
+  describe('the POD ration shape (RET-811-F2)', () => {
+    const podPath = join(__dirname, '__fixtures__', 'ret670-ration-POD.json');
+
+    function podFeed() {
+      process.env.MANIFEST_GEMINI_LEDGER_FILE = join(rationDir, 'no-such-ledger.csv');
+      process.env.MANIFEST_RET670_RATION_FILE = podPath;
+      return makeService(
+        makeQuota(
+          snapshot(
+            {
+              RCR: { weekly_pct_left: 71.6 },
+              CCR: { weekly_pct_left: 75 },
+              'RCR Backup': { weekly_pct_left: 80 },
+              'CCR Backup': { weekly_pct_left: 85 },
+              'RCR MM': { weekly_pct_left: 90 },
+              'CCR MM': { weekly_pct_left: 92 },
+            },
+            NOW.toISOString(),
+          ),
+        ),
+        makeRepos(),
+      ).feed();
+    }
+
+    it('reads the pod terms: flip anchor, spendable - room reserve, pool rollover', async () => {
+      const feed = await podFeed();
+      const main = feed.wallets_v2!.find((c) => c.name === 'MAIN')!;
+      // zai-max: room == spendable today, so the unlocked reserve is 0.0 —
+      // a REAL 0, not a missing one. The pool rollover is likewise a real 0.
+      expect(main.reserve_today_pct).toBe(0);
+      expect(main.rollover_pct).toBe(0);
+      expect(main.day_resets_at).toBe('2026-11-30T23:13:10Z');
+      const backup = feed.wallets_v2!.find((c) => c.name === 'BACKUP')!;
+      // zai-pro: reserve still 0.0, but the pool carries 19.149086.
+      expect(backup.reserve_today_pct).toBe(0);
+      expect(backup.rollover_pct).toBeCloseTo(19.149086, 6);
+      expect(backup.day_resets_at).toBe('2026-11-30T22:44:13Z');
+      const mm = feed.wallets_v2!.find((c) => c.name === 'MM')!;
+      // minimax: spendable 14.932441 - room 10.646727 = 4.285714 unlocked.
+      expect(mm.reserve_today_pct).toBeCloseTo(4.285714, 6);
+      expect(mm.rollover_pct).toBe(0);
+      expect(mm.day_resets_at).toBe('2026-11-30T12:06:01Z');
+    });
+
+    it('v1 rows are unchanged: allowed_today_pct is the pod usable_pct verbatim', async () => {
+      const feed = await podFeed();
+      expect(feed.wallets.MAIN.allowed_today_pct).toBeCloseTo(13.057931, 6);
+      expect(feed.wallets.MAIN.formula.base_pct).toBe(10);
+      expect(feed.wallets.BACKUP.allowed_today_pct).toBeCloseTo(26.617632, 6);
+      expect(feed.wallets.MM.allowed_today_pct).toBeCloseTo(14.932441, 6);
+      // the governor parked MM in this pod copy (halt true / allow false)
+      expect(feed.wallets.MM.halted).toBe(true);
+      // the v2 card carries the SAME line — never a second calculation
+      const mm = feed.wallets_v2!.find((c) => c.name === 'MM')!;
+      expect(mm.allowed_today_pct).toBeCloseTo(feed.wallets.MM.allowed_today_pct!, 6);
+    });
+
+    it('the chained shape still wins when a decision carries BOTH shapes', async () => {
+      const bothPath = join(rationDir, 'both-shapes.json');
+      writeFileSync(
+        bothPath,
+        JSON.stringify({
+          updated_at: 1795356000,
+          day_start_utc: '10:00',
+          last_status: {
+            accounts: {
+              'zai-max': {
+                acct_keys: ['RCR', 'CCR'],
+                decision: {
+                  account: 'zai-max',
+                  allow: true,
+                  halt: false,
+                  usable_pct: 24.887173,
+                  base_pct: 10.0,
+                  reserve_unlocked_pct: 4.285714,
+                  rollover_seed_pct: 10.601459,
+                  rollover_pool_pct: 19.0,
+                  day_unlocks_at_iso: '2026-11-23T23:13:10.000Z',
+                  own_day_flip_at: '2026-12-01T23:13:10Z',
+                  v42_spendable_today_pct: 30.0,
+                  v42_room_pct: 25.0,
+                },
+              },
+            },
+          },
+        }),
+      );
+      process.env.MANIFEST_GEMINI_LEDGER_FILE = join(rationDir, 'no-such-ledger.csv');
+      process.env.MANIFEST_RET670_RATION_FILE = bothPath;
+      const feed = await makeService(
+        makeQuota(
+          snapshot(
+            { RCR: { weekly_pct_left: 71.6 }, CCR: { weekly_pct_left: 75 } },
+            NOW.toISOString(),
+          ),
+        ),
+        makeRepos(),
+      ).feed();
+      const main = feed.wallets_v2!.find((c) => c.name === 'MAIN')!;
+      // reserve_unlocked_pct wins over the pod subtraction (30 - 25 = 5)
+      expect(main.reserve_today_pct).toBeCloseTo(4.285714, 6);
+      // rollover_seed_pct wins over the pod pool
+      expect(main.rollover_pct).toBeCloseTo(10.601459, 6);
+      // day_unlocks_at_iso wins over own_day_flip_at
+      expect(main.day_resets_at).toBe('2026-11-23T23:13:10.000Z');
+    });
+
+    it('the v41 pair is the pod fallback when the v42 pair is missing', async () => {
+      const v41Path = join(rationDir, 'v41-shape.json');
+      writeFileSync(
+        v41Path,
+        JSON.stringify({
+          updated_at: 1795356000,
+          day_start_utc: '10:00',
+          last_status: {
+            accounts: {
+              'zai-max': {
+                acct_keys: ['RCR', 'CCR'],
+                decision: {
+                  account: 'zai-max',
+                  allow: true,
+                  halt: false,
+                  usable_pct: 14.932441,
+                  base_pct: 10.0,
+                  rollover_pool_pct: 0.0,
+                  own_day_flip_at: '2026-11-30T23:13:10Z',
+                  v41_spendable_today_pct: 14.932441,
+                  v41_provider_truth: { room_pct: 10.646727 },
+                },
+              },
+            },
+          },
+        }),
+      );
+      process.env.MANIFEST_GEMINI_LEDGER_FILE = join(rationDir, 'no-such-ledger.csv');
+      process.env.MANIFEST_RET670_RATION_FILE = v41Path;
+      const feed = await makeService(
+        makeQuota(
+          snapshot(
+            { RCR: { weekly_pct_left: 71.6 }, CCR: { weekly_pct_left: 75 } },
+            NOW.toISOString(),
+          ),
+        ),
+        makeRepos(),
+      ).feed();
+      const main = feed.wallets_v2!.find((c) => c.name === 'MAIN')!;
+      expect(main.reserve_today_pct).toBeCloseTo(4.285714, 6);
+      expect(main.rollover_pct).toBe(0);
+      expect(main.day_resets_at).toBe('2026-11-30T23:13:10Z');
+    });
+
+    it('day_resets_at stays null when the decision carries neither anchor', async () => {
+      const barePath = join(rationDir, 'bare-shape.json');
+      writeFileSync(
+        barePath,
+        JSON.stringify({
+          updated_at: 1795356000,
+          day_start_utc: '10:00',
+          last_status: {
+            accounts: {
+              'zai-max': {
+                acct_keys: ['RCR', 'CCR'],
+                decision: {
+                  account: 'zai-max',
+                  allow: true,
+                  halt: false,
+                  usable_pct: 10.0,
+                  base_pct: 10.0,
+                },
+              },
+            },
+          },
+        }),
+      );
+      process.env.MANIFEST_GEMINI_LEDGER_FILE = join(rationDir, 'no-such-ledger.csv');
+      process.env.MANIFEST_RET670_RATION_FILE = barePath;
+      const feed = await makeService(
+        makeQuota(
+          snapshot(
+            { RCR: { weekly_pct_left: 71.6 }, CCR: { weekly_pct_left: 75 } },
+            NOW.toISOString(),
+          ),
+        ),
+        makeRepos(),
+      ).feed();
+      const main = feed.wallets_v2!.find((c) => c.name === 'MAIN')!;
+      expect(main.day_resets_at).toBeNull();
+      expect(main.reserve_today_pct).toBeNull();
+    });
+  });
 });

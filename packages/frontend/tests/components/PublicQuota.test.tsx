@@ -514,3 +514,166 @@ describe('Quota card maths on the LIVE governor shape (RET-811-F1)', () => {
     expect(screen.getAllByText('HALTED').length).toBeGreaterThan(0);
   });
 });
+
+/**
+ * RET-811-F2 — the POD ration shape rendered.
+ *
+ * The POD copy of the ration file publishes the RET-670-V4.2 "room" model:
+ * no chained reserve/rollover fields, so the card carries
+ * spendable - room as the reserve and the top-level pool as the rollover.
+ * The printed terms are NOT the ceiling there (the room model's allowed line
+ * is the governor's usable_pct), so the caption must NOT print `=` — it
+ * names the governor line instead. Numbers from quota-v2-sample-POD.json
+ * (the real feed() against the POD fixture).
+ */
+describe('Quota cards on the POD ration shape (RET-811-F2)', () => {
+  const podCard = (over: Partial<PublicQuotaWalletV2>): PublicQuotaWalletV2 => ({
+    name: 'MAIN',
+    plan_name: 'GLM Coding Max',
+    source: 'zai-coding-plan',
+    used_today_pct: null,
+    allowed_today_pct: null,
+    base_pct: null,
+    reserve_today_pct: null,
+    rollover_pct: null,
+    day_resets_at: null,
+    five_h_used_pct: 40,
+    five_h_resets_at: '2026-11-30T04:00:00.000Z',
+    five_h_rule: 'min-across-wallet-keys (lowest 5h headroom wins; unread keys excluded)',
+    weekly_used_pct: 12.4196,
+    weekly_pct_left: 71.6,
+    weekly_resets_at: '2026-12-05T10:00:00.000Z',
+    pace: 'ON_PACE',
+    parked: false,
+    stale: false,
+    polled_at: '2026-11-30T00:10:00.000Z',
+    limit_exposed: true,
+    counter: null,
+    note: null,
+    ...over,
+  });
+
+  const POD_CARDS: PublicQuotaWalletV2[] = [
+    podCard({
+      name: 'MAIN',
+      plan_name: 'GLM Coding Max',
+      used_today_pct: 0.486502,
+      allowed_today_pct: 13.057931,
+      base_pct: 10,
+      reserve_today_pct: 0,
+      rollover_pct: 0,
+      day_resets_at: '2026-11-30T23:13:10Z',
+      weekly_used_pct: 12.4196,
+      weekly_pct_left: 71.6,
+    }),
+    podCard({
+      name: 'BACKUP',
+      plan_name: 'GLM Coding Pro',
+      used_today_pct: 0.18906,
+      allowed_today_pct: 26.617632,
+      base_pct: 10,
+      reserve_today_pct: 0,
+      rollover_pct: 19.149086,
+      day_resets_at: '2026-11-30T22:44:13Z',
+      weekly_used_pct: 0.3133,
+      weekly_pct_left: 80,
+    }),
+    podCard({
+      name: 'MM',
+      plan_name: 'MiniMax token plan',
+      source: 'minimax-token-plan',
+      used_today_pct: 15.646727,
+      allowed_today_pct: 14.932441,
+      base_pct: 10,
+      reserve_today_pct: 4.285714,
+      rollover_pct: 0,
+      day_resets_at: '2026-11-30T12:06:01Z',
+      weekly_used_pct: 11.5374,
+      weekly_pct_left: 90,
+      pace: null,
+    }),
+    {
+      ...CARDS[3],
+    },
+  ];
+
+  const POD_FEED: PublicQuotaFeed = {
+    ...FEED,
+    wallets: {
+      MAIN: {
+        ...FEED.wallets.MAIN,
+        halted: false,
+        used_today_pct: 0.486502,
+        allowed_today_pct: 13.057931,
+      },
+      BACKUP: {
+        ...FEED.wallets.BACKUP,
+        halted: false,
+        used_today_pct: 0.18906,
+        allowed_today_pct: 26.617632,
+      },
+      MM: {
+        ...FEED.wallets.MM,
+        parked: false,
+        halted: true,
+        used_today_pct: 15.646727,
+        allowed_today_pct: 14.932441,
+      },
+    },
+    wallets_v2: POD_CARDS,
+  };
+
+  it('MAIN: 10.0 + 0.0 + 0.0 with NO equation — the pod terms are not the ceiling', async () => {
+    stubFeed(POD_FEED);
+    render(() => (
+      <MetaProvider>
+        <Quota />
+      </MetaProvider>
+    ));
+    await waitFor(() => expect(screen.getByText('MAIN')).toBeTruthy());
+
+    const caption =
+      document.querySelector('section[data-wallet="MAIN"] .pq-bar__caption')?.textContent ?? '';
+    expect(caption).toContain('10.0% base + 0.0% reserve + 0.0% rollover · allowed 13.1%');
+    expect(caption).toContain('governor line');
+    expect(caption).not.toContain('= allowed');
+    expect(caption).toContain('reserve today 0.0%');
+    expect(caption).toContain('day resets');
+  });
+
+  it('BACKUP: the pool rollover rides along (19.1) and still no equation', async () => {
+    stubFeed(POD_FEED);
+    render(() => (
+      <MetaProvider>
+        <Quota />
+      </MetaProvider>
+    ));
+    await waitFor(() => expect(screen.getByText('MAIN')).toBeTruthy());
+
+    const caption =
+      document.querySelector('section[data-wallet="BACKUP"] .pq-bar__caption')?.textContent ?? '';
+    expect(caption).toContain('10.0% base + 0.0% reserve + 19.1% rollover · allowed 26.6%');
+    expect(caption).toContain('governor line');
+    expect(caption).not.toContain('= allowed');
+  });
+
+  it('MM: the unlocked reserve (4.3) shows and the HALTED chip fires', async () => {
+    stubFeed(POD_FEED);
+    render(() => (
+      <MetaProvider>
+        <Quota />
+      </MetaProvider>
+    ));
+    await waitFor(() => expect(screen.getByText('MM')).toBeTruthy());
+
+    const caption =
+      document.querySelector('section[data-wallet="MM"] .pq-bar__caption')?.textContent ?? '';
+    expect(caption).toContain('10.0% base + 4.3% reserve + 0.0% rollover · allowed 14.9%');
+    expect(caption).toContain('governor line');
+    expect(caption).not.toContain('= allowed');
+    // halt true on the pod copy (and not parked) -> the HALTED chip
+    const mm = document.querySelector('section[data-wallet="MM"]')!;
+    expect(mm.textContent).not.toContain('PARKED');
+    expect(screen.getAllByText('HALTED').length).toBeGreaterThan(0);
+  });
+});
