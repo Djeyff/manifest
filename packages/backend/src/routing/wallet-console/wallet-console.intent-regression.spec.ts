@@ -9,6 +9,7 @@ import { WalletConsoleController } from './wallet-console.controller';
 import { QuotaBoardService } from './quota-board.service';
 import { BudgetDailyService } from './budget-daily.service';
 import { PublicQuotaService } from './public-quota.service';
+import { WalletOverviewService } from './overview.service';
 import { WalletSettings, WalletSettingsAudit } from '../../entities/wallet-settings.entity';
 import { WalletOwnerIntent } from '../../entities/wallet-owner-intent.entity';
 import { Wallet } from '../../entities/wallet.entity';
@@ -469,6 +470,8 @@ describe('wallet-console owner intent over real HTTP (RET-776-B review rework)',
         { provide: QuotaBoardService, useValue: { board: jest.fn(async () => ({})) } },
         { provide: BudgetDailyService, useValue: { daily: jest.fn(async () => ({})) } },
         { provide: PublicQuotaService, useValue: { feed: jest.fn(async () => ({ wallets: {} })) } },
+        // RET-856-A: the controller's 5th dependency (not exercised by these intent routes).
+        { provide: WalletOverviewService, useValue: { overview: jest.fn(async () => ({})) } },
       ],
     }).compile();
     app = moduleRef.createNestApplication();

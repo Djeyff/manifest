@@ -16,6 +16,7 @@ import {
 import { PublicQuotaService } from './public-quota.service';
 import { QuotaBoardService } from './quota-board.service';
 import { BudgetDailyService } from './budget-daily.service';
+import { WalletOverviewService } from './overview.service';
 import { WalletController } from '../wallets/wallet.controller';
 import { WalletService } from '../wallets/wallet.service';
 
@@ -181,6 +182,9 @@ describe('WalletConsoleController (RET-720)', () => {
         { provide: QuotaBoardService, useValue: quotaBoard },
         { provide: BudgetDailyService, useValue: budgets },
         { provide: PublicQuotaService, useValue: publicQuota },
+        // RET-856-A: the controller's 5th dependency — the overview feed is
+        // receipt-tested in overview.service.spec.ts; here it only needs to resolve.
+        { provide: WalletOverviewService, useValue: { overview: jest.fn(async () => ({})) } },
       ],
     }).compile();
     app = moduleRef.createNestApplication();
