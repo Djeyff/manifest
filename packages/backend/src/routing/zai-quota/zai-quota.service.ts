@@ -1,9 +1,16 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { readFileSync } from 'fs';
 import { TenantProvider } from '../../entities/tenant-provider.entity';
 import { decryptWithAny, getDecryptionSecrets } from '../../common/utils/crypto.util';
 import { isZaiProviderId } from '../zai-region';
+import {
+  ALIBABA_LABEL,
+  AlibabaCreditsFileState,
+  parseAlibabaCreditsFile,
+  toLabelSnapshot,
+} from './alibaba-quota-monitor';
 import {
   MINIMAX_QUOTA_SOURCE,
   ZAI_MONITOR_BASE_DEFAULT,
@@ -35,6 +42,13 @@ const BOOT_DELAY_MS = 5_000;
 
 /** tenant_providers.provider value of MiniMax M Plan subscription connections. */
 const MINIMAX_PROVIDER_ID = 'minimax';
+
+/**
+ * RET-936: the control-room credits reader lands the ALIBABA state file on
+ * the shared PVC; the gateway mirrors it into the feed. Same delivery
+ * pattern as the RET-670 ration file. Empty string disables the mirror.
+ */
+const ALIBABA_CREDITS_FILE_DEFAULT = '/data/request-recordings/ret936-alibaba-credits.json';
 
 type FetchJsonImpl = (
   url: string,
@@ -89,6 +103,10 @@ export class ZaiQuotaService implements OnModuleInit, OnModuleDestroy {
   private readonly minimaxBase: string;
   private readonly cooldownUntil = new Map<string, number>();
   private readonly fetchImpl?: FetchJsonImpl;
+  /** RET-936: credits-file path (null disables the ALIBABA mirror). */
+  private readonly alibabaCreditsFile: string | null;
+  /** RET-936: test seam — the production impl is a plain readFileSync. */
+  private readonly readTextFile?: (path: string) => string | null;
   private timer?: ReturnType<typeof setTimeout>;
   private inFlight = false;
   private destroyed = false;
@@ -105,9 +123,18 @@ export class ZaiQuotaService implements OnModuleInit, OnModuleDestroy {
     fetchImpl?: FetchJsonImpl,
     @Optional()
     env: Record<string, string | undefined> = process.env,
+    @Optional()
+    readTextFile?: (path: string) => string | null,
   ) {
     this.pollMs = clampPollMs(env['ZAI_QUOTA_POLL_SEC']);
     this.timeoutMs = clampTimeoutMs(env['ZAI_QUOTA_TIMEOUT_MS']);
+    this.readTextFile = readTextFile;
+    const configuredAlibabaFile = env['MANIFEST_ALIBABA_CREDITS_FILE'];
+    this.alibabaCreditsFile = configuredAlibabaFile === undefined
+      ? ALIBABA_CREDITS_FILE_DEFAULT
+      : configuredAlibabaFile === ''
+        ? null
+        : configuredAlibabaFile;
     const configuredBase = (env['ZAI_QUOTA_MONITOR_BASE'] ?? '').replace(/\/+$/, '');
     this.monitorBase = configuredBase !== '' ? configuredBase : ZAI_MONITOR_BASE_DEFAULT;
     const configuredMinimaxBase = (env['MINIMAX_QUOTA_MONITOR_BASE'] ?? '').replace(/\/+$/, '');
@@ -180,9 +207,51 @@ export class ZaiQuotaService implements OnModuleInit, OnModuleDestroy {
       }
       labels[label] = await this.pollLabel(connection, nowIso, this.state.labels[label]);
     }
+    this.mergeAlibabaCreditsRow(labels, nowIso);
     this.state.labels = labels;
     this.state.polled_at = nowIso;
     this.state.polls += 1;
+  }
+
+  /**
+   * RET-936: mirror the control-room credits file into an ALIBABA feed row.
+   *
+   * Runs after the polled labels, every tick: the file is tiny and local
+   * (PVC), so there is no cooldown and no fetch. Failure semantics follow
+   * the reader's contract — a missing or unparsable file carries the LAST
+   * reading forward with an error class and never fabricates a zero; with no
+   * previous reading there is simply no row (the reader has not landed one
+   * yet). The mirror never touches polled labels: the qwen connection stays
+   * out of the poll loop (provider qwen is not zai/minimax), so a collision
+   * can only happen if someone names a z.ai connection `ALIBABA` — the file
+   * wins, deliberately.
+   */
+  private mergeAlibabaCreditsRow(
+    labels: Record<string, ZaiQuotaLabelSnapshot>,
+    nowIso: string,
+  ): void {
+    if (this.alibabaCreditsFile === null) return;
+    let text: string | null = null;
+    try {
+      text = this.readTextFile
+        ? this.readTextFile(this.alibabaCreditsFile)
+        : readAlibabaCreditsText(this.alibabaCreditsFile);
+    } catch {
+      text = null;
+    }
+    const previous = this.state.labels[ALIBABA_LABEL];
+    if (text === null) {
+      if (!previous) return; // nothing to carry forward: no row at all
+      labels[ALIBABA_LABEL] = carryForwardCreditsRow(previous, nowIso, 'credits_file_unreadable');
+      return;
+    }
+    const parsed = parseAlibabaCreditsFile(text);
+    if (parsed === null) {
+      if (!previous) return; // corrupt-from-boot: no row, never a fabricated zero
+      labels[ALIBABA_LABEL] = carryForwardCreditsRow(previous, nowIso, 'credits_file_invalid');
+      return;
+    }
+    labels[ALIBABA_LABEL] = toLabelSnapshot(parsed, nowIso);
   }
 
   private async pollLabel(
@@ -433,4 +502,44 @@ function carryForward(
   errored.plan_level = previous.plan_level;
   errored.subscription_status = previous.subscription_status;
   errored.seen_at = previous.seen_at;
+}
+
+/**
+ * RET-936: read the credits file as text; ENOENT (not landed yet) and any
+ * read failure surface as null — the caller carries the last row forward.
+ */
+function readAlibabaCreditsText(path: string): string | null {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * RET-936: keep the last ALIBABA reading visible while the credits file is
+ * missing or unparsable, stamped with a fresh attempt time and the error
+ * class. The admission mirror applies nothing from an errored row, so this
+ * is provenance, never a fake fresh gauge.
+ */
+function carryForwardCreditsRow(
+  previous: ZaiQuotaLabelSnapshot,
+  nowIso: string,
+  errorClass: string,
+): ZaiQuotaLabelSnapshot {
+  const errored: ZaiQuotaLabelSnapshot = {
+    label: ALIBABA_LABEL,
+    five_h_pct_left: null,
+    weekly_pct_left: null,
+    five_h_reset_at: null,
+    weekly_reset_at: null,
+    plan_level: null,
+    subscription_status: null,
+    seen_at: null,
+    polled_at: nowIso,
+    source: previous.source,
+    error: errorClass,
+  };
+  carryForward(previous, errored);
+  return errored;
 }
