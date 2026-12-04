@@ -5,7 +5,13 @@ import { Wallet, WalletMember } from '../../entities/wallet.entity';
 import { TenantProvider } from '../../entities/tenant-provider.entity';
 import { WalletSettings } from '../../entities/wallet-settings.entity';
 import { WalletOwnerIntent } from '../../entities/wallet-owner-intent.entity';
-import { WalletConsoleService, epochMs, isoStamp, roomOfLabel } from './wallet-console.service';
+import {
+  epochMs,
+  isoStamp,
+  roomOfLabel,
+  WALLET_INTENT_ACTIONS,
+  WalletConsoleService,
+} from './wallet-console.service';
 import { canonicalWalletName } from './public-quota.service';
 import {
   asBool,
@@ -157,9 +163,32 @@ export interface WalletOverview {
   routing_keys: RoutingKeyRow[];
   last_intent: { action: string; actor: string; at: string } | null;
   actions: {
+    /**
+     * The per-wallet "use today's reserve" action (scope add, owner order
+     * msg 1577707414768324658). The manifest fork has NO owner-facing
+     * reserve-unlock endpoint yet: the RET-776-B intent endpoint accepts
+     * `pause|resume` ONLY (wallet-console.service.ts WALLET_INTENT_ACTIONS),
+     * so advertising it here would be a path that cannot unlock (review
+     * round 1). The feed therefore reports `available: false` with a
+     * truthful note instead of a fake button, until the owner unlock
+     * endpoint is published.
+     */
     unlock_reserve_today: {
+      available: boolean;
+      method: 'POST' | null;
+      endpoint_template: string | null;
+      contract: string;
+      /** Truthful note for the UI when available=false. */
+      note: string | null;
+    };
+    /**
+     * The owner intent endpoint that DOES exist (RET-776-B): pause|resume
+     * only. Named so the UI can wire a real button.
+     */
+    owner_intent: {
       method: 'POST';
       endpoint_template: string;
+      accepted_actions: string[];
       contract: string;
     };
   };
@@ -322,6 +351,11 @@ function parseRationDecision(raw: Record<string, unknown> | null | undefined): R
  */
 export function classifyReasons(reasons: string[] | null): ReasonClass {
   const text = (reasons ?? []).join(' ').toLowerCase();
+  // The governor's PARK directive ("out of TODAY's owner room", "left <= 0")
+  // is a LINE exhaustion, not a window exhaustion — it wins the class.
+  if (/(park directive|out of today|left today[^;]*<=\s*0|parked until)/.test(text)) {
+    return 'line_empty';
+  }
   if (/(no provider window|window)/.test(text) && /(empty|exhaust|dry|deplet|none)/.test(text)) {
     return 'window_empty';
   }
@@ -331,7 +365,16 @@ export function classifyReasons(reasons: string[] | null): ReasonClass {
   return 'halt';
 }
 
-/** The owner's verdict pill: ON / parked until hh:mm / paused / draining / halted. */
+/**
+ * The owner's verdict pill: ON / parked until hh:mm / paused / draining /
+ * halted.
+ *
+ * The PARKED branch comes FIRST (review round 1): the governor publishes a
+ * parked wallet as `allow=false, halt=true, v42_parked=true` together with
+ * `own_day_flip_at` — the instant the wallet is parked UNTIL. Classifying
+ * that shape as a plain "halt" threw away the owner's most important KPI
+ * ("parked until hh:mm SDQ"). Owner pause still wins over everything.
+ */
 export function classifyVerdict(
   allow: boolean | null,
   halt: boolean | null,
@@ -343,13 +386,21 @@ export function classifyVerdict(
   reasons: string[] | null,
 ): { status: VerdictStatus; reason_class: ReasonClass } {
   if (pausedByOwner === true) return { status: 'owner_pause', reason_class: 'owner_pause' };
+  const draining = drainWindow === true || drainDay === true || paceDry === true;
+  // An owner drain flag only means "draining" while the wallet may still
+  // spend; a wallet the governor has parked (or halted) is not draining.
+  if (draining && allow !== false) {
+    return { status: 'owner_drain', reason_class: 'owner_drain' };
+  }
+  if (parked === true) {
+    const cls = classifyReasons(reasons);
+    // 'halt' = the reasons name no exhaustion class; a parked wallet is not
+    // a fault, it is the governor waiting for the next day flip.
+    return { status: 'parked', reason_class: cls === 'halt' ? 'ok' : cls };
+  }
   if (halt === true || allow === false) {
     return { status: 'halt', reason_class: classifyReasons(reasons) };
   }
-  if (drainWindow === true || drainDay === true || paceDry === true) {
-    return { status: 'owner_drain', reason_class: 'owner_drain' };
-  }
-  if (parked === true) return { status: 'parked', reason_class: 'ok' };
   return { status: 'on', reason_class: 'ok' };
 }
 
@@ -631,11 +682,24 @@ export class WalletOverviewService {
       routing_keys,
       last_intent,
       actions: {
+        // The reserve-unlock action has NO endpoint in this fork: the
+        // RET-776-B intent endpoint accepts pause|resume only, so a button
+        // pointing at it could never unlock. The feed says so truthfully
+        // (review round 1) and names the endpoint that DOES exist.
         unlock_reserve_today: {
+          available: false,
+          method: null,
+          endpoint_template: null,
+          contract:
+            'no owner-facing reserve-unlock endpoint exists in this fork yet; the governor widens the line on its next status read once the owner unlock is recorded. This feed never advertises a path that cannot unlock',
+          note: "the wallet's own intent endpoint accepts only pause|resume, so it cannot unlock today's reserve — the button stays hidden until the owner unlock endpoint is published",
+        },
+        owner_intent: {
           method: 'POST',
           endpoint_template: '/api/v1/wallets/{wallet_id}/intent',
+          accepted_actions: [...WALLET_INTENT_ACTIONS],
           contract:
-            'existing RET-776-B owner-intent endpoint (idempotent; returns the new state + read time) — this feed never adds a second unlock path',
+            'existing RET-776-B owner-intent endpoint (idempotent; returns the new state + read time) — actions: pause, resume',
         },
       },
     };
@@ -710,7 +774,9 @@ export class WalletOverviewService {
       status,
       park_until: status === 'parked' ? d.park_until : null,
       drain_until:
-        status === 'owner_drain' ? epochSecToIso(rationDecision.pace_window_end_epoch) : null,
+        d.drain_window === true || d.drain_day === true || rationDecision.pace_dry_flag === true
+          ? epochSecToIso(rationDecision.pace_window_end_epoch)
+          : null,
       reason_class,
       reason: d.reasons && d.reasons.length > 0 ? d.reasons.join(' | ') : null,
       owner_intent: d.owner_intent,

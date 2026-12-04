@@ -71,7 +71,7 @@ async function main(): Promise<void> {
   console.log(JSON.stringify(feed, null, 2));
 
   const lines: string[] = [
-    'wallet | left today | verdict | 5h left | week left | pace | reserve locked | rollover',
+    'wallet | left today | verdict | park until | 5h left | week left | pace | reserve locked | rollover',
   ];
   let fail = 0;
   for (const w of feed.wallets) {
@@ -80,6 +80,7 @@ async function main(): Promise<void> {
         w.wallet,
         w.day.left_today_pct,
         `${String(w.verdict.status)}/${String(w.verdict.reason_class)}`,
+        String(w.verdict.park_until),
         w.five_h.pct_left,
         w.week.pct_left,
         `${String(w.pace.mode)} @ ${String(w.pace.target_pct_per_hour)}/h`,
@@ -96,6 +97,16 @@ async function main(): Promise<void> {
       reserve: w.reserve.locked_pct,
       rollover: w.rollover.pool_pct,
     };
+    // park_until is only meaningful for a parked wallet; every other wallet
+    // must NOT carry a park time.
+    if (w.verdict.status === 'parked' && !w.verdict.park_until) {
+      console.error(`NULL KPI ${w.wallet}.park_until (status=parked)`);
+      fail += 1;
+    }
+    if (w.verdict.status !== 'parked' && w.verdict.park_until) {
+      console.error(`BAD KPI ${w.wallet}.park_until set while status=${w.verdict.status}`);
+      fail += 1;
+    }
     for (const [k, v] of Object.entries(kpis)) {
       if (v === null || v === undefined) {
         console.error(`NULL KPI ${w.wallet}.${k}`);

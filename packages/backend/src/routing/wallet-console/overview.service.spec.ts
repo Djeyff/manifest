@@ -452,6 +452,56 @@ describe('WalletOverviewService — fixture state table (verdict + pace per stat
     expect(main.verdict.reason_class).toBe('ok');
   });
 
+  it('parked (LIVE shape): allow=false + halt + v42_parked + own_day_flip_at -> parked WITH park_until', async () => {
+    // The live MAIN shape at 19:5xZ: the governor publishes a parked wallet
+    // as allow=false, halt=true, v42_parked=true and own_day_flip_at = the
+    // instant it is parked UNTIL. Classifying it as a plain "halt" lost the
+    // owner's "parked until hh:mm SDQ" KPI (review round 1).
+    const tick = healthyTickAccounts();
+    const entry = tick['zai-max'] as { decision: Record<string, unknown> };
+    entry.decision = {
+      ...entry.decision,
+      allow: false,
+      halt: true,
+      v42_parked: true,
+      own_day_flip_at: '2026-12-03T23:13:10Z',
+      reasons: [
+        'VERDICT: published left today -34.957066% <= 0 -> HALT (allow=False); exactly zero spendable = parked',
+        "PARK DIRECTIVE: the wallet is out of TODAY's owner room (published left <= 0) -> park until its own next day flip",
+      ],
+    };
+    const feed = await feedService(buildState({ tickAccounts: tick })).overview(
+      'tenant-1',
+      'user-1',
+    );
+    const main = feed.wallets.find((w) => w.wallet === 'MAIN')!;
+    expect(main.verdict.status).toBe('parked');
+    expect(main.verdict.park_until).toBe('2026-12-03T23:13:10Z');
+    expect(main.verdict.reason_class).toBe('line_empty'); // out of today's room
+    expect(main.verdict.reason).toContain('PARK DIRECTIVE');
+    expect(main.verdict.allow).toBe(false);
+  });
+
+  it('owner pause still beats a parked wallet (no park_until)', async () => {
+    const tick = healthyTickAccounts();
+    const entry = tick['zai-max'] as { decision: Record<string, unknown> };
+    entry.decision = {
+      ...entry.decision,
+      allow: false,
+      halt: true,
+      v42_parked: true,
+      paused_by_owner: true,
+      own_day_flip_at: '2026-12-03T23:13:10Z',
+    };
+    const feed = await feedService(buildState({ tickAccounts: tick })).overview(
+      'tenant-1',
+      'user-1',
+    );
+    const main = feed.wallets.find((w) => w.wallet === 'MAIN')!;
+    expect(main.verdict.status).toBe('owner_pause');
+    expect(main.verdict.park_until).toBeNull();
+  });
+
   it('line empty: halt + reason_class line_empty, reason text verbatim', async () => {
     const tick = healthyTickAccounts();
     const entry = tick['zai-max'] as { decision: Record<string, unknown> };
@@ -524,6 +574,18 @@ describe('WalletOverviewService — fixture state table (verdict + pace per stat
     expect(feed.meta.sources.enforce_tick.available).toBe(false);
     expect(feed.meta.sources.enforce_tick.unavailable_reason).toBeTruthy();
     expect(main.attempted_week_pct_gateway.pct).toBeNull(); // honest null: source gone
+  });
+
+  it('reserve unlock action: available=false — never advertises a path that cannot unlock', async () => {
+    const feed = await feedService(buildState()).overview('tenant-1', 'user-1');
+    const main = feed.wallets.find((w) => w.wallet === 'MAIN')!;
+    expect(main.actions.unlock_reserve_today.available).toBe(false);
+    expect(main.actions.unlock_reserve_today.method).toBeNull();
+    expect(main.actions.unlock_reserve_today.endpoint_template).toBeNull();
+    expect(main.actions.unlock_reserve_today.note).toBeTruthy();
+    // The endpoint that DOES exist is named, with its real accepted actions.
+    expect(main.actions.owner_intent.endpoint_template).toBe('/api/v1/wallets/{wallet_id}/intent');
+    expect(main.actions.owner_intent.accepted_actions).toEqual(['pause', 'resume']);
   });
 
   it('missing clocks file: per-file degradation, no 500, truthful unavailable_reason', async () => {
