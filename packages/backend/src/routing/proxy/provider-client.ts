@@ -14,6 +14,7 @@ import { isSelfHosted } from '../../common/utils/detect-self-hosted';
 import { resolveSubscriptionEndpointKey } from './provider-hooks';
 import { isAnthropicHost, mergeAnthropicBeta } from './anthropic-beta';
 import { injectOpenAiMessageCacheControl, injectOpenRouterCacheControl } from './cache-injection';
+import { shouldStripCacheMarkers, stripCacheControlMarkers } from './cache-marker-policy';
 import {
   applyAnthropicAutomaticCacheControl,
   applyAnthropicLastMessageCacheControl,
@@ -963,11 +964,19 @@ export class ProviderClient {
       getBedrockRuntimeCapabilities(ctx.model)?.chatTokenParameter === 'max_completion_tokens';
     // GPT models on Bedrock Runtime reject `max_tokens`, and reject function
     // tools next to their default reasoning effort (mnfst/llm-gateway#3065).
-    const sanitized = sanitizeOpenAiBody(requestSource, endpointKey, ctx.model, {
+    let sanitized = sanitizeOpenAiBody(requestSource, endpointKey, ctx.model, {
       requireMaxCompletionTokens: isBedrockRuntimeGpt,
       forwardReasoningEffort: isBedrockRuntimeGpt,
       keepReasoningEffort: isMinimax,
     });
+    // Cache-marker policy: only Alibaba honours Anthropic-style `cache_control`
+    // breakpoints on this leg. Every other OpenAI-compatible upstream is a
+    // relay — some reject the block array with a 400, MiniMax is unproven — so
+    // client-supplied markers are removed here, BEFORE the gateway injects its
+    // own provider-specific markers below (those must survive untouched).
+    if (shouldStripCacheMarkers(endpointKey)) {
+      sanitized = stripCacheControlMarkers(sanitized);
+    }
     // MiniMax M3.x is adaptive-thinking only: `reasoning_effort: none` is
     // rejected upstream with 2013. Strip it on the OpenAI-compatible leg too
     // (the CN `custom` override), so a primary or fallback MiniMax leg never
