@@ -1,0 +1,519 @@
+import { PublicQuotaService } from './public-quota.service';
+import { writeFileSync, mkdtempSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import type { ZaiQuotaSnapshot } from '../zai-quota/zai-quota-monitor';
+
+/**
+ * RET-1008-A receipts: the ALIBABA row in `wallets_v2` next to MAIN and MM,
+ * the day trio on every card, and the readings-only honesty rule — a stale
+ * or missing reading is a READING LOSS: NULL numbers + state `reading lost`,
+ * never 0, never a last-known value presented as live. The v1 `wallets` map
+ * stays byte-compatible (the app parser is strict).
+ */
+
+const NOW = new Date('2026-11-23T10:30:00.000Z');
+const NOW_EPOCH = Math.floor(NOW.getTime() / 1000);
+
+/** The exact legacy v1 row field set — the byte-compatibility contract. */
+const V1_ROW_KEYS = [
+  'name',
+  'display_name',
+  'source',
+  'parked',
+  'halted',
+  'used_today_pct',
+  'allowed_today_pct',
+  'weekly_pct_left',
+  'weekly_reset_at',
+  'five_h_pct_left',
+  'five_h_reset_at',
+  'weekly_spent_pct',
+  'day_number',
+  'day_index',
+  'day_start_utc',
+  'week_reset_at',
+  'ration_model',
+  'pace',
+  'pace_pct_per_h',
+  'projected_end_pct',
+  'working_hours_left',
+  'projection',
+  'formula',
+  'stale',
+  'polled_at',
+  'published',
+  'note',
+  'color',
+];
+
+/** The full v2 card field set (legacy card fields + the RET-1008-A fields). */
+const V2_CARD_KEYS = [
+  'name',
+  'plan_name',
+  'source',
+  'used_today_pct',
+  'allowed_today_pct',
+  'base_pct',
+  'reserve_today_pct',
+  'rollover_pct',
+  'day_resets_at',
+  'five_h_used_pct',
+  'five_h_resets_at',
+  'five_h_rule',
+  'weekly_used_pct',
+  'weekly_pct_left',
+  'weekly_resets_at',
+  'pace',
+  'parked',
+  'stale',
+  'polled_at',
+  'limit_exposed',
+  'counter',
+  'note',
+  'display_name',
+  'color',
+  'published',
+  'left_overall_pct',
+  'left_overall',
+  'today_allocation',
+  'today_used',
+  'today_left',
+  'left_today',
+  'left_today_pct',
+  'allocation_unit',
+  'reserve_locked',
+  'reserve_unlockable',
+  'state',
+  'state_code',
+  'unlocks_at',
+  'last_reading_at',
+  'error',
+];
+
+let rationDir: string;
+let lastKnownPath: string;
+
+/**
+ * The governor file as it is published live (owner-v3 shape), plus the
+ * governor's own `alibaba` account (ret934 plan-day shape).
+ */
+function writeGovernorFile(overrides?: {
+  zaiMaxDecision?: Record<string, unknown>;
+  minimaxDecision?: Record<string, unknown>;
+  alibabaDecision?: Record<string, unknown>;
+  noAlibaba?: boolean;
+}): string {
+  const dayEpoch = NOW_EPOCH - 4 * 3600; // the ration day started 4h ago
+  const accounts: Record<string, unknown> = {
+    'zai-max': {
+      acct_keys: ['RCR', 'CCR'],
+      spent_week_pct: 3.7768,
+      spent_today_pct: 4.7214,
+      decision: {
+        account: 'zai-max',
+        allow: true,
+        halt: false,
+        usable_pct: 14.285714,
+        spent_today_pct: 4.7214,
+        base_pct: 10,
+        reserve_pct: 4.285714,
+        rollover_pool_pct: 4.285714,
+        floor_pct: 4,
+        weekly_headroom_pct: 73,
+        five_h_headroom_pct: 18.4,
+        day_number: 2,
+        day_index: 1,
+        ration_model: 'owner-v3',
+        anchor: { anchor_epoch: NOW_EPOCH + 4 * 86400, source: 'codexbar-port', stale: false },
+        ...(overrides?.zaiMaxDecision ?? {}),
+      },
+    },
+    'zai-pro': {
+      acct_keys: ['RCR Backup', 'CCR Backup'],
+      spent_week_pct: 1.3676,
+      spent_today_pct: 8.072994,
+      decision: {
+        account: 'zai-pro',
+        allow: true,
+        halt: false,
+        usable_pct: 10,
+        spent_today_pct: 8.072994,
+        base_pct: 10,
+        reserve_pct: 0,
+        rollover_pool_pct: 0,
+        floor_pct: 4,
+        weekly_headroom_pct: 6,
+        five_h_headroom_pct: 19.2,
+        day_number: 5,
+        day_index: 4,
+        ration_model: 'owner-v3',
+        anchor: { anchor_epoch: NOW_EPOCH + 86400, source: 'codexbar-port', stale: false },
+      },
+    },
+    minimax: {
+      acct_keys: ['RCR MM', 'CCR MM'],
+      spent_week_pct: 7.7486,
+      spent_today_pct: 17.837839,
+      decision: {
+        account: 'minimax',
+        allow: false,
+        halt: true,
+        usable_pct: 17.837839,
+        spent_today_pct: 17.837839,
+        base_pct: 10,
+        reserve_pct: 0,
+        rollover_pool_pct: 0,
+        floor_pct: 0,
+        weekly_headroom_pct: 88,
+        five_h_headroom_pct: null,
+        day_number: 1,
+        day_index: 0,
+        ration_model: 'owner-v3',
+        anchor: { anchor_epoch: NOW_EPOCH + 2 * 86400, source: 'provider-own', stale: false },
+        ...(overrides?.minimaxDecision ?? {}),
+      },
+    },
+  };
+  if (!overrides?.noAlibaba) {
+    accounts.alibaba = {
+      acct_keys: [],
+      spent_week_pct: null,
+      spent_today_pct: null,
+      decision: {
+        account: 'alibaba',
+        allow: true,
+        halt: false,
+        ration_model: 'ret934-plan-day-cap',
+        own_day_flip_at: '2026-11-24T14:00:00Z',
+        spent_today_credits: 708.61,
+        ...(overrides?.alibabaDecision ?? {}),
+      },
+    };
+  }
+  const state = {
+    generated_at: '2026-11-23T10:29:00Z',
+    source: 'ret670-enforce-tick',
+    rollover: { enabled: true, day_epoch: dayEpoch },
+    last_status: {
+      at: '2026-11-23T10:29:00Z',
+      week_start: dayEpoch - 86400,
+      day_start_utc: '10:05',
+      accounts,
+    },
+  };
+  const path = join(rationDir, 'ret670-ration.json');
+  writeFileSync(path, JSON.stringify(state));
+  return path;
+}
+
+/**
+ * The ONE Alibaba credits meter file (ret936 reader output). Defaults are a
+ * FRESH read taken 60s before NOW.
+ */
+function writeMeterFile(overrides?: Record<string, unknown>): string {
+  const state = {
+    label: 'ALIBABA',
+    source: 'console',
+    pct_left: 61.5,
+    credits_left: 61500,
+    credits_total: 100000,
+    used_today: 708.61,
+    reset_at: '2026-11-25T00:00:00Z',
+    stale: false,
+    read_at: '2026-11-23T10:29:00.000Z',
+    error: null,
+    ...(overrides ?? {}),
+  };
+  const path = join(rationDir, 'ret936-alibaba-credits.json');
+  writeFileSync(path, JSON.stringify(state));
+  return path;
+}
+
+function snapshot(labels: Record<string, number>, polledAt: string | null): ZaiQuotaSnapshot {
+  const built: ZaiQuotaSnapshot['labels'] = {};
+  for (const [label, weekly] of Object.entries(labels)) {
+    built[label] = {
+      label,
+      provider: 'zai',
+      five_h_pct_left: 99,
+      weekly_pct_left: weekly,
+      five_h_reset_at: null,
+      weekly_reset_at: null,
+      plan_level: 'max',
+      subscription_status: 'active',
+      seen_at: polledAt,
+      polled_at: polledAt,
+      source: label.includes('MM') ? 'minimax-token-plan' : 'zai-coding-plan',
+      error: null,
+    } as ZaiQuotaSnapshot['labels'][string];
+  }
+  return { labels: built, polled_at: polledAt, polls: 1, poll_errors: 0 };
+}
+
+/** The live DB rows: display names, and NO wallet_settings row for w-mm. */
+function makeRepos() {
+  const wallets = [
+    { id: 'w-main-zai', name: 'MAIN (Z.AI Max)' },
+    { id: 'w-mm', name: 'MM (MiniMax)' },
+    { id: 'w-backup', name: 'BACKUP (Z.AI Pro)' },
+  ];
+  const members = [
+    { wallet_id: 'w-main-zai', tenant_provider_id: 'k-rcr', tenant_id: 't1' },
+    { wallet_id: 'w-main-zai', tenant_provider_id: 'k-ccr', tenant_id: 't1' },
+    { wallet_id: 'w-mm', tenant_provider_id: 'k-rcr-mm', tenant_id: 't1' },
+    { wallet_id: 'w-mm', tenant_provider_id: 'k-ccr-mm', tenant_id: 't1' },
+    { wallet_id: 'w-backup', tenant_provider_id: 'k-rcr-bkp', tenant_id: 't1' },
+  ];
+  const keys = [
+    { id: 'k-rcr', label: 'RCR', provider: 'zai-coding-plan' },
+    { id: 'k-ccr', label: 'CCR', provider: 'zai-coding-plan' },
+    { id: 'k-rcr-mm', label: 'RCR MM', provider: 'minimax' },
+    { id: 'k-ccr-mm', label: 'CCR MM', provider: 'minimax' },
+    { id: 'k-rcr-bkp', label: 'RCR Backup', provider: 'zai-coding-plan' },
+  ];
+  return {
+    walletRepo: {
+      find: jest.fn(async () => wallets.map((w) => ({ ...w, tenant_id: 't1', color: 'indigo' }))),
+    },
+    memberRepo: { find: jest.fn(async () => members) },
+    providerRepo: { find: jest.fn(async () => keys) },
+    settingsRepo: {
+      findOne: jest.fn(async ({ where }: { where: { wallet_id: string } }) => {
+        // Only MAIN and BACKUP have a wallet_settings row — MM has none.
+        if (where.wallet_id === 'w-mm') return null;
+        return { wallet_id: where.wallet_id, parked: false, priority: 100 };
+      }),
+    },
+  };
+}
+
+function makeService(quota: unknown, repos: ReturnType<typeof makeRepos>) {
+  return new PublicQuotaService(
+    quota as never,
+    repos.walletRepo as never,
+    repos.memberRepo as never,
+    repos.providerRepo as never,
+    repos.settingsRepo as never,
+  );
+}
+
+function makeQuota(snap: ZaiQuotaSnapshot) {
+  return {
+    tick: jest.fn(async () => undefined),
+    snapshot: jest.fn(() => snap),
+  };
+}
+
+beforeEach(() => {
+  jest.spyOn(Date, 'now').mockReturnValue(NOW.getTime());
+  rationDir = mkdtempSync(join(tmpdir(), 'ret1008-v2fields-'));
+  writeGovernorFile();
+  lastKnownPath = join(rationDir, 'last-known.json');
+  process.env.MANIFEST_RET670_RATION_FILE = join(rationDir, 'ret670-ration.json');
+  process.env.MANIFEST_PUBLIC_QUOTA_FILE = lastKnownPath;
+  process.env.MANIFEST_ALIBABA_CREDITS_FILE = writeMeterFile();
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+  delete process.env.MANIFEST_RET670_RATION_FILE;
+  delete process.env.MANIFEST_PUBLIC_QUOTA_FILE;
+  delete process.env.MANIFEST_ALIBABA_CREDITS_FILE;
+});
+
+function freshFeed() {
+  const repos = makeRepos();
+  const service = makeService(
+    makeQuota(
+      snapshot(
+        { RCR: 72, CCR: 72, 'RCR MM': 87, 'CCR MM': 87, 'RCR Backup': 5 },
+        NOW.toISOString(),
+      ),
+    ),
+    repos,
+  );
+  return service.feed();
+}
+
+describe('public quota RET-1008-A (ALIBABA card + day trio, readings only)', () => {
+  it('v1 wallets map stays byte-compatible: same three wallets, legacy field set only', async () => {
+    const feed = await freshFeed();
+    expect(Object.keys(feed.wallets)).toEqual(['MAIN', 'MM', 'BACKUP']);
+    for (const row of Object.values(feed.wallets)) {
+      expect(Object.keys(row).sort()).toEqual([...V1_ROW_KEYS].sort());
+    }
+    // The values the feed served before this card are unchanged.
+    expect(feed.wallets.MAIN.weekly_pct_left).toBe(72);
+    expect(feed.wallets.MAIN.used_today_pct).toBe(4.7214);
+    expect(feed.wallets['MM'].weekly_pct_left).toBe(87);
+    expect(feed.wallets.BACKUP.weekly_pct_left).toBe(5);
+  });
+
+  it('wallets_v2 carries ALIBABA between MAIN and MM; every card carries the full field set', async () => {
+    const feed = await freshFeed();
+    expect(feed.wallets_v2.map((card) => card.name)).toEqual([
+      'MAIN',
+      'ALIBABA',
+      'MM',
+      'BACKUP',
+      'GEMINI',
+    ]);
+    for (const card of feed.wallets_v2) {
+      expect(Object.keys(card).sort()).toEqual([...V2_CARD_KEYS].sort());
+    }
+    const byName = Object.fromEntries(feed.wallets_v2.map((c) => [c.name, c]));
+    expect(byName.MAIN.display_name).toBe('MAIN (Z.AI Max)');
+    expect(byName.ALIBABA.display_name).toBe('ALIBABA (Qwen Personal Pro)');
+    expect(byName.ALIBABA.plan_name).toBe('Alibaba Model Studio (Qwen)');
+    expect(byName['MM'].display_name).toBe('MM (MiniMax)');
+    // GEMINI has no provider percentage: fields null, OUR counter served.
+    expect(byName.GEMINI.state_code).toBe('no_data');
+    expect(byName.GEMINI.left_today).toBeNull();
+    expect(byName.GEMINI.limit_exposed).toBe(false);
+  });
+
+  it('stale meter => ALIBABA is a reading loss: stale, console_session_expired, NULL lefts; other cards unaffected', async () => {
+    // The live failure: meter stale since the 17:36Z read, console session
+    // expired. 35 minutes old AND flagged stale by the reader.
+    process.env.MANIFEST_ALIBABA_CREDITS_FILE = writeMeterFile({
+      stale: true,
+      error: 'console_session_expired',
+      read_at: '2026-11-23T09:55:00.000Z',
+      pct_left: 98.3268,
+      credits_left: 98326.8,
+    });
+    writeGovernorFile({ alibabaDecision: { allow: false, halt: true } });
+    const feed = await freshFeed();
+    const card = feed.wallets_v2.find((c) => c.name === 'ALIBABA')!;
+    expect(card.stale).toBe(true);
+    expect(card.error).toBe('console_session_expired');
+    expect(card.left_overall_pct).toBeNull();
+    expect(card.left_overall).toBeNull();
+    expect(card.today_allocation).toBeNull();
+    expect(card.today_used).toBeNull();
+    expect(card.today_left).toBeNull();
+    expect(card.left_today).toBeNull();
+    expect(card.left_today_pct).toBeNull();
+    expect(card.state).toBe('reading lost');
+    expect(card.state_code).toBe('halted'); // the governor parked the wallet
+    expect(card.published).toBe(false);
+    // Provenance survives: WHEN the last read happened + the wallet clock.
+    expect(card.last_reading_at).toBe('2026-11-23T09:55:00.000Z');
+    expect(card.unlocks_at).toBe('2026-11-24T14:00:00Z');
+    // The other cards are untouched by the ALIBABA meter.
+    const main = feed.wallets_v2.find((c) => c.name === 'MAIN')!;
+    expect(main.state).toBe('running');
+    expect(main.error).toBeNull();
+    expect(main.left_overall_pct).toBe(72);
+    expect(main.today_left).not.toBeNull();
+    expect(main.stale).toBe(false);
+  });
+
+  it('fresh meter + governor day cap => ALIBABA carries readings with their read time', async () => {
+    writeGovernorFile({ alibabaDecision: { day_cap_console_credits: 6405 } });
+    const feed = await freshFeed();
+    const card = feed.wallets_v2.find((c) => c.name === 'ALIBABA')!;
+    expect(card.stale).toBe(false);
+    expect(card.error).toBeNull();
+    expect(card.left_overall_pct).toBe(61.5);
+    expect(card.left_overall).toBe(61.5);
+    expect(card.today_allocation).toBe(6405);
+    expect(card.today_used).toBe(708.61);
+    expect(card.today_left).toBe(5696.39);
+    expect(card.left_today).toBe(5696.39);
+    expect(card.left_today_pct).toBe(88.94); // 5696.39 / 6405 * 100
+    expect(card.allocation_unit).toBe('credits');
+    expect(card.state).toBe('running');
+    expect(card.state_code).toBe('running');
+    expect(card.published).toBe(true);
+    expect(card.last_reading_at).toBe('2026-11-23T10:29:00.000Z');
+    expect(card.unlocks_at).toBe('2026-11-24T14:00:00Z');
+    expect(card.weekly_pct_left).toBe(61.5); // the monthly pool on the weekly gauge
+    expect(card.weekly_used_pct).toBe(38.5);
+  });
+
+  it('missing meter file => ALIBABA reading lost with credits_file_missing', async () => {
+    process.env.MANIFEST_ALIBABA_CREDITS_FILE = join(rationDir, 'no-such-meter.json');
+    const feed = await freshFeed();
+    const card = feed.wallets_v2.find((c) => c.name === 'ALIBABA')!;
+    expect(card.stale).toBe(true);
+    expect(card.error).toBe('credits_file_missing');
+    expect(card.left_overall_pct).toBeNull();
+    expect(card.left_today).toBeNull();
+    expect(card.left_today_pct).toBeNull();
+    expect(card.state).toBe('reading lost');
+    expect(card.last_reading_at).toBeNull();
+  });
+
+  it('day trio: today_left is the ONE subtraction, left_today_pct the owner bar (100 = untouched)', async () => {
+    writeGovernorFile({ zaiMaxDecision: { own_day_flip_at: '2026-11-24T10:05:00Z' } });
+    const feed = await freshFeed();
+    const byName = Object.fromEntries(feed.wallets_v2.map((c) => [c.name, c]));
+    const main = byName.MAIN;
+    const mm = byName['MM'];
+    const backup = byName.BACKUP;
+    for (const card of [main, mm, backup]) {
+      expect(card.allocation_unit).toBe('percent');
+      expect(card.today_left).toBeCloseTo(card.today_allocation! - card.today_used!, 6);
+      expect(card.left_today_pct).toBe(
+        Math.round((card.today_left! / card.today_allocation!) * 100 * 100) / 100,
+      );
+      expect(card.left_overall).toBe(card.left_overall_pct);
+    }
+    // MAIN: 14.285714 allocated, 4.7214 used -> 66.95% of the day bar left.
+    expect(main.today_allocation).toBe(14.285714);
+    expect(main.today_used).toBe(4.7214);
+    expect(main.left_today_pct).toBe(66.95);
+    expect(main.unlocks_at).toBe('2026-11-24T10:05:00Z');
+    // MM is halted by the governor but its READINGS are fresh: numbers stay,
+    // the halt is a routing state, not a reading loss.
+    expect(mm.state).toBe('halted');
+    expect(mm.today_used).toBe(17.837839);
+    expect(mm.left_today_pct).toBeLessThan(0); // over the line — honest negative
+    expect(backup.left_today_pct).toBeGreaterThan(0);
+  });
+
+  it('governor reserve pair flows into reserve_locked / reserve_unlockable', async () => {
+    writeGovernorFile({
+      minimaxDecision: { reserve_locked_total_pct: 1.25, reserve_unlocked_pct: 0.5 },
+    });
+    const feed = await freshFeed();
+    const byName = Object.fromEntries(feed.wallets_v2.map((c) => [c.name, c]));
+    // MM: the governor's own published pair, verbatim.
+    expect(byName['MM'].reserve_locked).toBe(1.25);
+    expect(byName['MM'].reserve_unlockable).toBe(0.5);
+    expect(byName['MM'].reserve_today_pct).toBe(0.5);
+    // MAIN: the owner-v3 shape publishes no locked/chained fields — the
+    // locked stays null and the unlockable falls back to the formula strip.
+    expect(byName.MAIN.reserve_locked).toBeNull();
+    expect(byName.MAIN.reserve_unlockable).toBe(4.285714);
+    // ALIBABA (no reserve fields on the ret934 account): both null.
+    expect(byName.ALIBABA.reserve_locked).toBeNull();
+    expect(byName.ALIBABA.reserve_unlockable).toBeNull();
+  });
+
+  it('stale provider reading => MAIN card is a reading loss too: NULL numbers, never last-known as live', async () => {
+    const repos = makeRepos();
+    const service = makeService(
+      makeQuota(snapshot({ RCR: 72, CCR: 72, 'RCR MM': 87, 'CCR MM': 87, 'RCR Backup': 5 }, null)),
+      repos,
+    );
+    const feed = await service.feed();
+    const main = feed.wallets_v2.find((c) => c.name === 'MAIN')!;
+    expect(main.stale).toBe(true);
+    expect(main.error).toBe('stale_reading');
+    expect(main.left_overall_pct).toBeNull();
+    expect(main.left_overall).toBeNull();
+    expect(main.today_allocation).toBeNull();
+    expect(main.today_used).toBeNull();
+    expect(main.today_left).toBeNull();
+    expect(main.left_today).toBeNull();
+    expect(main.left_today_pct).toBeNull();
+    expect(main.state).toBe('reading lost');
+    expect(main.state_code).toBe('running'); // routing is fine; the READING is lost
+    // v1 keeps its own contract in the same feed (last-known semantics there
+    // are unchanged) — the new honesty rule lives on the v2 card only.
+    expect(Object.keys(feed.wallets.MAIN).sort()).toEqual([...V1_ROW_KEYS].sort());
+  });
+});

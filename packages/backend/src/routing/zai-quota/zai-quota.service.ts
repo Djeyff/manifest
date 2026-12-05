@@ -48,7 +48,8 @@ const MINIMAX_PROVIDER_ID = 'minimax';
  * the shared PVC; the gateway mirrors it into the feed. Same delivery
  * pattern as the RET-670 ration file. Empty string disables the mirror.
  */
-const ALIBABA_CREDITS_FILE_DEFAULT = '/data/request-recordings/ret936-alibaba-credits.json';
+/** RET-936: default credits-file path (shared with the wallet cards, RET-1008-A). */
+export const ALIBABA_CREDITS_FILE_DEFAULT = '/data/request-recordings/ret936-alibaba-credits.json';
 
 type FetchJsonImpl = (
   url: string,
@@ -96,7 +97,12 @@ function sourceForKind(kind: QuotaConnectionKind): string {
 @Injectable()
 export class ZaiQuotaService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(ZaiQuotaService.name);
-  private readonly state: ZaiQuotaSnapshot = { labels: {}, polled_at: null, polls: 0, poll_errors: 0 };
+  private readonly state: ZaiQuotaSnapshot = {
+    labels: {},
+    polled_at: null,
+    polls: 0,
+    poll_errors: 0,
+  };
   private readonly pollMs: number;
   private readonly timeoutMs: number;
   private readonly monitorBase: string;
@@ -130,15 +136,17 @@ export class ZaiQuotaService implements OnModuleInit, OnModuleDestroy {
     this.timeoutMs = clampTimeoutMs(env['ZAI_QUOTA_TIMEOUT_MS']);
     this.readTextFile = readTextFile;
     const configuredAlibabaFile = env['MANIFEST_ALIBABA_CREDITS_FILE'];
-    this.alibabaCreditsFile = configuredAlibabaFile === undefined
-      ? ALIBABA_CREDITS_FILE_DEFAULT
-      : configuredAlibabaFile === ''
-        ? null
-        : configuredAlibabaFile;
+    this.alibabaCreditsFile =
+      configuredAlibabaFile === undefined
+        ? ALIBABA_CREDITS_FILE_DEFAULT
+        : configuredAlibabaFile === ''
+          ? null
+          : configuredAlibabaFile;
     const configuredBase = (env['ZAI_QUOTA_MONITOR_BASE'] ?? '').replace(/\/+$/, '');
     this.monitorBase = configuredBase !== '' ? configuredBase : ZAI_MONITOR_BASE_DEFAULT;
     const configuredMinimaxBase = (env['MINIMAX_QUOTA_MONITOR_BASE'] ?? '').replace(/\/+$/, '');
-    this.minimaxBase = configuredMinimaxBase !== '' ? configuredMinimaxBase : MINIMAX_QUOTA_BASE_DEFAULT;
+    this.minimaxBase =
+      configuredMinimaxBase !== '' ? configuredMinimaxBase : MINIMAX_QUOTA_BASE_DEFAULT;
     this.fetchImpl = fetchImpl;
   }
 
@@ -302,7 +310,8 @@ export class ZaiQuotaService implements OnModuleInit, OnModuleDestroy {
         ? this.fetchImpl(url, bearerKey, this.timeoutMs)
         : this.fetchJson(url, bearerKey, this.timeoutMs));
     } catch (error) {
-      snapshot.error = error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'network_error';
+      snapshot.error =
+        error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'network_error';
       carryForward(previous, snapshot);
       this.state.poll_errors += 1;
       return snapshot;
