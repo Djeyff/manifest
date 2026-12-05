@@ -110,6 +110,43 @@ export class WalletConsoleController {
   }
 
   /**
+   * Owner MANUAL PAUSE (RET-1012-G3, owner order D-2026-12-04-33). Unlike
+   * the intent route this flips the governed keys OFF right away and writes
+   * a psm_park_log `manual` park row + the pause intent. 409 while a drain
+   * switch is armed; one call per wallet per 10 s.
+   */
+  @Post('api/v1/wallets/:id/pause')
+  @HttpCode(200)
+  async postManualPause(
+    @TenantCtx() ctx: TenantContext,
+    @Param('id') id: string,
+    @Body() body: { note?: unknown },
+  ) {
+    this.assertEnabled();
+    if (!ctx.tenantId) throw new NotFoundException('Wallet not found');
+    const result = await this.console.pauseWallet(ctx.tenantId, ctx.userId, id, body ?? {});
+    return { ...result, state: await this.mergeQuotaNumbers(result.state) };
+  }
+
+  /**
+   * Owner MANUAL RELEASE (RET-1012-G3, owner order D-2026-12-04-33): keys ON
+   * + the matching unpark row + the resume intent. The governor's own verdict
+   * still governs from the next tick (a budget halt re-parks; fail-closed).
+   */
+  @Post('api/v1/wallets/:id/release')
+  @HttpCode(200)
+  async postManualRelease(
+    @TenantCtx() ctx: TenantContext,
+    @Param('id') id: string,
+    @Body() body: { note?: unknown },
+  ) {
+    this.assertEnabled();
+    if (!ctx.tenantId) throw new NotFoundException('Wallet not found');
+    const result = await this.console.releaseWallet(ctx.tenantId, ctx.userId, id, body ?? {});
+    return { ...result, state: await this.mergeQuotaNumbers(result.state) };
+  }
+
+  /**
    * Wallet runtime state (RET-776-B): owner pause / governor park / running,
    * plus the provider-own numbers from the public quota feed.
    *

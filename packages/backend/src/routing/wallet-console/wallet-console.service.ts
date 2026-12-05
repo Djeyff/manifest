@@ -1,13 +1,17 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
+  HttpException,
   Injectable,
+  InternalServerErrorException,
   Logger,
   NotFoundException,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
+import { DataSource, In, Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
 import { Tenant } from '../../entities/tenant.entity';
 import { Wallet, WalletMember } from '../../entities/wallet.entity';
@@ -148,6 +152,49 @@ const PRIORITY_MIN = 0;
 const PRIORITY_MAX = 1000;
 
 /**
+ * The owner order behind the manual Pause/Release surface (RET-1012-G3):
+ * D-2026-12-04-33 — "the owner wants his own button to pause a wallet
+ * manually via MNFS and to unpause it manually" (msg 1578553600727187624).
+ * Every row this surface writes cites the ruling in square brackets.
+ */
+export const MANUAL_ACTION_RULING = 'D-2026-12-04-33';
+
+/** One call per wallet per 10 s (double-click protection on a money surface). */
+export const MANUAL_ACTION_RATE_LIMIT_MS = 10_000;
+
+/** Owner free-text note cap (same boundary rules as the intent reason). */
+export const MANUAL_NOTE_MAX = 500;
+
+export type ManualActionKind = 'pause' | 'release';
+
+/** The psm_park_log receipt this surface writes per governed account. */
+export interface ManualPsmReceipt {
+  account: string;
+  action: 'park' | 'unpark';
+  reason: string;
+}
+
+export interface WalletManualActionResult {
+  action: ManualActionKind;
+  wallet_id: string;
+  name: string;
+  /** False when the wallet was already fully in the requested state. */
+  changed: boolean;
+  accounts: string[];
+  /** Every governed label with its is_active AFTER the call (read-back). */
+  keys: Array<{ label: string; is_active: boolean }>;
+  /** Labels the call actually flipped (empty on a no-op). */
+  keys_flipped: string[];
+  /** The psm_park_log rows written (empty on a no-op). */
+  psm: ManualPsmReceipt[];
+  /** True when a new wallet_owner_intents row was written. */
+  intent_written: boolean;
+  audit_id: string | null;
+  ruling: MintedRuling | null;
+  state: WalletStateView;
+}
+
+/**
  * Epoch millis of a `created_at` value.
  *
  * TypeORM hydrates a `timestamp` column as a JS Date (DateUtils
@@ -185,6 +232,56 @@ export function roomOfLabel(label: string): string {
   return 'OTHER';
 }
 
+/**
+ * The drain-switch state (RET-1012-G2) of one governed account, read from
+ * the published governor pod doc (the same file PublicQuotaService reads).
+ * ret844_governor_mode publishes the per-wallet effect under
+ * decision.drain_switch — either the full effect object or the plain line
+ * the quota app shows. Absent/unreadable = OFF: the refusal must never fire
+ * while the owner has not armed the switch.
+ */
+export function manualDrainState(account: string): { on: boolean; line: string | null } {
+  const ration = readRationState();
+  if (!ration.available) return { on: false, line: null };
+  const decision = ration.accounts[account]?.decision;
+  const raw = (decision as { drain_switch?: unknown } | undefined)?.drain_switch;
+  if (!raw) return { on: false, line: null };
+  if (typeof raw === 'string') return { on: /^DRAIN (ON|ASLEEP)\b/.test(raw), line: raw };
+  const obj = raw as { flag_exists?: unknown; active?: unknown; sleeping?: unknown; line?: unknown };
+  const line = typeof obj.line === 'string' ? obj.line : null;
+  const on =
+    obj.flag_exists === true ||
+    obj.active === true ||
+    obj.sleeping === true ||
+    (line !== null && /^DRAIN (ON|ASLEEP)\b/.test(line));
+  return { on, line };
+}
+
+/** The intent reason: cites the owner order in square brackets. */
+function manualIntentReason(action: ManualActionKind, note: string): string {
+  return `manual ${action} via mnfs quota app [${MANUAL_ACTION_RULING}]${
+    note ? `: ${note}` : ''
+  }`.slice(0, 500);
+}
+
+/**
+ * The psm_park_log reason (the tick's shape: the WHY survives in the log).
+ * A park row carries the G1 reason tag [park-reason=manual] so the tick's
+ * classify never auto-releases it; every row cites the owner order.
+ */
+function manualPsmReason(
+  action: ManualActionKind,
+  walletName: string,
+  account: string,
+  note: string,
+): string {
+  const base =
+    action === 'pause'
+      ? `manual: owner pause via mnfs quota app (wallet ${walletName}, account ${account}) [park-reason=manual]`
+      : `manual: owner release via mnfs quota app (wallet ${walletName}, account ${account})`;
+  return `${base} [${MANUAL_ACTION_RULING}]${note ? ` ${note}` : ''}`.slice(0, 450);
+}
+
 @Injectable()
 export class WalletConsoleService {
   private readonly logger = new Logger(WalletConsoleService.name);
@@ -205,6 +302,13 @@ export class WalletConsoleService {
     private readonly ledger: DecisionLedgerService,
     @InjectRepository(WalletOwnerIntent)
     private readonly intentRepo: Repository<WalletOwnerIntent>,
+    // The raw writer for psm_park_log (the guard's own receipt table — no
+    // TypeORM entity on purpose: the table is owned by the governor lane).
+    // Optional so the console keeps constructing without it (tests inject a
+    // fake; the manual-action methods are the only consumers).
+    @Optional()
+    @InjectDataSource()
+    private readonly dataSource?: DataSource,
   ) {}
 
   /** Current settings for a wallet (defaults when the wallet was never tuned). */
@@ -485,6 +589,302 @@ export class WalletConsoleService {
       ruling,
       state,
     };
+  }
+
+  // ---------------------------------------------------------------------------
+  // RET-1012-G3: owner-only manual Pause / Release per wallet
+  // (owner order D-2026-12-04-33, msg 1578553600727187624).
+  //
+  // Pause = the guard's own writer shape, run by the app: label-scoped keys
+  // off on tenant_providers + a psm_park_log `park` row tagged
+  // [park-reason=manual] (RET-1012-G1's never-auto-release hold) + a
+  // wallet_owner_intents `pause` row (the tick's durable backstop: the
+  // verdict parks for that account until an owner RESUME, never by its own
+  // day flip). Release = keys on + the matching `unpark` row + `resume`.
+  //
+  // Both refuse with 409 while a drain switch (RET-1012-G2) is armed for any
+  // governed account, and both are rate-limited to one call per wallet per
+  // 10 s. A refused call (401/403/409) never consumes the rate-limit window.
+  // ---------------------------------------------------------------------------
+
+  /** Last manual-action epoch per wallet id (in-memory; single replica). */
+  private readonly lastManualActionAt = new Map<string, number>();
+
+  /** Injectable clock for the rate-limit window (tests override). */
+  protected nowMs(): number {
+    return Date.now();
+  }
+
+  async pauseWallet(
+    tenantId: string,
+    userId: string | null,
+    walletId: string,
+    input: { note?: unknown },
+  ): Promise<WalletManualActionResult> {
+    return this.manualAction(tenantId, userId, walletId, 'pause', input);
+  }
+
+  async releaseWallet(
+    tenantId: string,
+    userId: string | null,
+    walletId: string,
+    input: { note?: unknown },
+  ): Promise<WalletManualActionResult> {
+    return this.manualAction(tenantId, userId, walletId, 'release', input);
+  }
+
+  private async manualAction(
+    tenantId: string,
+    userId: string | null,
+    walletId: string,
+    action: ManualActionKind,
+    input: { note?: unknown },
+  ): Promise<WalletManualActionResult> {
+    await this.assertOwner(tenantId, userId);
+    const note = this.validateNote(input?.note);
+    const wallet = await this.findWallet(tenantId, walletId);
+    const accounts = await this.governedAccounts(tenantId, wallet.id);
+    if (accounts.length === 0) {
+      throw new BadRequestException('no governed account behind this wallet');
+    }
+
+    // RET-1012-G2 refusal FIRST (it must not consume the rate-limit window):
+    // a drain switch armed for any governed account wins until it lapses —
+    // pause/release would fight the drain machinery.
+    const armed = accounts
+      .map((account) => ({ account, ...manualDrainState(account) }))
+      .filter((d) => d.on);
+    if (armed.length > 0) {
+      throw new ConflictException(
+        `drain switch is on for ${armed.map((d) => d.account).join(', ')} — pause/release is refused while it is armed (${armed
+          .map((d) => d.line ?? 'DRAIN ON')
+          .join('; ')})`,
+      );
+    }
+
+    // Rate limit: one call per wallet per 10 s across both verbs.
+    const now = this.nowMs();
+    const last = this.lastManualActionAt.get(walletId);
+    if (last !== undefined && now - last < MANUAL_ACTION_RATE_LIMIT_MS) {
+      throw new HttpException(
+        {
+          statusCode: 429,
+          error: 'Too Many Requests',
+          message: `one call per wallet per ${MANUAL_ACTION_RATE_LIMIT_MS / 1000} s — slow down`,
+          retry_after_ms: MANUAL_ACTION_RATE_LIMIT_MS - (now - last),
+        },
+        429,
+      );
+    }
+    this.lastManualActionAt.set(walletId, now);
+
+    // The labels the guard's own writer would flip: every member key label
+    // that maps to a governed account of THIS wallet. Member keys the ration
+    // state does not govern are NOT touched (they are outside the guard).
+    const members = await this.memberRepo.find({
+      where: { wallet_id: wallet.id, tenant_id: tenantId },
+    });
+    const keys = await this.providerRepo.find({ where: { tenant_id: tenantId } });
+    const keyById = new Map(keys.map((k) => [k.id, k]));
+    const ration = readRationState();
+    const labelToAccount = new Map<string, string>();
+    for (const member of members) {
+      const label = keyById.get(member.tenant_provider_id)?.label ?? '';
+      const account = ration.account_by_key[label];
+      if (account && accounts.includes(account)) labelToAccount.set(label, account);
+    }
+    const labels = [...labelToAccount.keys()].sort();
+    if (labels.length === 0) {
+      throw new BadRequestException('no governed account behind this wallet');
+    }
+
+    const target = action === 'release';
+    const before = await this.stateViewOf(wallet, tenantId);
+    const beforeRows = await this.providerRepo.find({ where: { label: In(labels) } });
+    const beforeState: Record<string, { is_active: boolean; updated_at: string }> = {};
+    for (const row of beforeRows) {
+      beforeState[row.label] = {
+        is_active: row.is_active === true,
+        updated_at: isoStamp(row.updated_at),
+      };
+    }
+    const allAtTarget = labels.length > 0 && labels.every((lb) => beforeState[lb]?.is_active === target);
+
+    const latestByAccount = await this.latestIntentsByAccount(accounts);
+    // The intent contract (RET-776, pinned) is EXACTLY 'pause' | 'resume' —
+    // a manual release writes a 'resume' row so the tick's owner-resume and
+    // the governor's own-day-flip hold treat it like any owner RESUME.
+    const intentAction: WalletIntentAction = action === 'release' ? 'resume' : 'pause';
+    const pending = accounts.filter((a) => latestByAccount.get(a)?.action !== intentAction);
+    const changed = !allAtTarget || pending.length > 0;
+
+    // 1) THE OWNER ORDER OF RECORD FIRST: wallet_owner_intents rows — the
+    //    tick's durable backstop (a pause intent parks the verdict for that
+    //    account until an owner RESUME, never by its own day flip).
+    let intentWritten = false;
+    if (pending.length > 0) {
+      const actor = userId as string;
+      const nowIso = new Date(this.nowMs()).toISOString();
+      const reason = manualIntentReason(action, note);
+      const stamps = new Map<string, string>();
+      for (const account of pending) {
+        const latest = latestByAccount.get(account);
+        const latestMs = latest ? epochMs(latest.created_at) : Number.NaN;
+        // Composite PK includes created_at: nudge past the newest row this
+        // intent replaces so two writes can never collide on it.
+        const stamp =
+          latest && Number.isFinite(latestMs) && latestMs >= now
+            ? new Date(latestMs + 1).toISOString()
+            : nowIso;
+        stamps.set(account, stamp);
+      }
+      try {
+        for (const account of pending) {
+          await this.intentRepo.insert(
+            Object.assign(new WalletOwnerIntent(), {
+              account,
+              action: intentAction,
+              actor,
+              reason,
+              created_at: stamps.get(account) ?? nowIso,
+            }),
+          );
+        }
+        intentWritten = true;
+      } catch (error) {
+        if (!isUniqueViolation(error)) throw error;
+        // 23505: a concurrent identical write landed the row first — the
+        // owner order is already on record; keep going with the keys.
+        this.logger.warn(
+          `wallet-console: concurrent identical intent for wallet ${wallet.id} (${action}) — no new intent row`,
+        );
+      }
+    }
+
+    // 2) THE KEYS: label-scoped flip + read-back verify + psm_park_log rows
+    //    (the same writer shape as ret670_enforce_tick._apply_key_action).
+    let keysFlipped: string[] = [];
+    const psm: ManualPsmReceipt[] = [];
+    if (!allAtTarget) {
+      await this.providerRepo.update(
+        { label: In(labels) },
+        { is_active: target, updated_at: new Date(this.nowMs()).toISOString() },
+      );
+      const afterRows = await this.providerRepo.find({ where: { label: In(labels) } });
+      const verified = labels.every(
+        (lb) => afterRows.find((r) => r.label === lb)?.is_active === target,
+      );
+      keysFlipped = afterRows
+        .filter((r) => r.is_active === target && labels.includes(r.label))
+        .map((r) => r.label)
+        .sort();
+      for (const account of accounts) {
+        const acctLabels = labels.filter((lb) => labelToAccount.get(lb) === account);
+        if (acctLabels.length === 0) continue;
+        const reason = manualPsmReason(action, wallet.name, account, note);
+        psm.push({ account, action: target ? 'unpark' : 'park', reason });
+        await this.dataSource?.query(
+          'INSERT INTO psm_park_log (action, account, labels, reason, before_state) VALUES ($1, $2, $3, $4, $5::jsonb)',
+          [
+            target ? 'unpark' : 'park',
+            account,
+            acctLabels.join(', '),
+            reason,
+            JSON.stringify(beforeState),
+          ],
+        );
+      }
+      if (!verified) {
+        throw new InternalServerErrorException(
+          `manual ${action}: keys read-back verify FAILED for ${labels.join(', ')}`,
+        );
+      }
+    }
+
+    // 3) RECEIPTS: ledger ruling + audit row (a receipt failure is logged,
+    //    never thrown — the owner order + the keys are already durable).
+    const afterRows =
+      !changed
+        ? beforeRows
+        : await this.providerRepo.find({ where: { label: In(labels) } });
+    const afterKeys = afterRows
+      .filter((r) => labels.includes(r.label))
+      .map((r) => ({ label: r.label, is_active: r.is_active === true }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+    const summary = `owner ${action} wallet ${wallet.name} manually (${
+      keysFlipped.length > 0
+        ? `keys ${keysFlipped.join(', ')} -> ${target ? 'on' : 'off'}`
+        : 'already in state'
+    })${note ? `: ${note}` : ''} [${MANUAL_ACTION_RULING}]`;
+    let ruling: MintedRuling | null = null;
+    try {
+      ruling = await this.ledger.mint({
+        tenant_id: tenantId,
+        wallet_id: wallet.id,
+        actor_user_id: userId as string,
+        action: `manual.${action}`,
+        summary,
+        before: { state: before.state, keys: beforeState },
+        after: { keys: afterKeys, accounts, psm },
+      });
+    } catch (error) {
+      this.logger.error(
+        `wallet-console: decision-ledger mint failed for wallet ${wallet.id} (manual ${action} applied): ${error}`,
+      );
+    }
+
+    let auditId: string | null = null;
+    try {
+      const audit = Object.assign(new WalletSettingsAudit(), {
+        id: randomUUID(),
+        wallet_id: wallet.id,
+        tenant_id: tenantId,
+        actor_user_id: userId as string,
+        action: `manual.${action}`,
+        before: { state: before.state, keys: beforeState },
+        after: { keys: afterKeys, accounts, psm, note, intent_written: intentWritten },
+        ruling_id: ruling?.id ?? null,
+        created_at: new Date(this.nowMs()).toISOString(),
+      });
+      await this.auditRepo.save(audit);
+      auditId = audit.id;
+    } catch (error) {
+      this.logger.error(
+        `wallet-console: audit write failed for wallet ${wallet.id} (manual ${action} applied): ${error}`,
+      );
+    }
+
+    const state = await this.stateViewOf(wallet, tenantId);
+    return {
+      action,
+      wallet_id: wallet.id,
+      name: wallet.name,
+      changed,
+      accounts,
+      keys: afterKeys,
+      keys_flipped: keysFlipped,
+      psm,
+      intent_written: intentWritten,
+      audit_id: auditId,
+      ruling,
+      state,
+    };
+  }
+
+  /** Free-text note at the trust boundary (same rules as the intent reason). */
+  private validateNote(raw: unknown): string {
+    if (raw === undefined || raw === null) return '';
+    if (typeof raw !== 'string') throw new BadRequestException('note must be a string');
+    const note = raw.trim();
+    if (note.length > MANUAL_NOTE_MAX) {
+      throw new BadRequestException(`note must be at most ${MANUAL_NOTE_MAX} characters`);
+    }
+    // Postgres text rejects control characters (0x00 included) — screened at
+    // the trust boundary, the same way the intent reason is.
+    if (/[\u0000-\u001F\u007F]/.test(note)) {
+      throw new BadRequestException('note must not contain control characters');
+    }
+    return note;
   }
 
   /**
