@@ -61,6 +61,12 @@ export interface RationDecision {
   own_day_flip_at?: string | null;
   /** RET-670-V4.2 pod shape: the spendable line the v42 model publishes. */
   v42_spendable_today_pct?: number | null;
+  /** RET-934: true when the account is parked by the plan-day-cap directive. */
+  v42_parked?: boolean;
+  /** RET-934: the plan-day cap the console published for today (credits). */
+  day_cap_console_credits?: number | null;
+  /** RET-934: the governor's estimated plan-day budget for today (credits). */
+  budget_today_est_credits?: number | null;
   /** RET-670-V4.2 pod shape: room left after the owner floor (% points). */
   v42_room_pct?: number | null;
   /** Older v41 spendable line (the fallback pair for v41_provider_truth.room_pct). */

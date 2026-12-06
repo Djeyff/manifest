@@ -29,6 +29,14 @@ function makeRepo(rows: Partial<TenantProvider>[]): Repository<TenantProvider> {
 }
 
 describe('ZaiQuotaService — ALIBABA credits file (RET-936)', () => {
+  // The fixture instant: the state file was read 30s ago. Without a frozen
+  // clock the "fresh" fixture ages past ALIBABA_STALE_MS (30 min) and every
+  // run after 2026-12-04 20:30Z fails — a time bomb, not a behaviour change.
+  beforeAll(() => {
+    jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-04T20:00:30.000Z'));
+  });
+  afterAll(() => jest.restoreAllMocks());
+
   it('exposes the credits-file row when the file parses', async () => {
     const svc = new ZaiQuotaService(
       makeRepo([]),

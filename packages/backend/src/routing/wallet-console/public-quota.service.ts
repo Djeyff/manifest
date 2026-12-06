@@ -7,6 +7,8 @@ import { ZaiQuotaSnapshot } from '../zai-quota/zai-quota-monitor';
 import { readGeminiCounter } from './gemini-counter';
 import { readRationState, type RationDecision, type RationState } from './ration-state';
 import { readCompactionHealth, CompactionHealth } from './compaction-health';
+import { readAlibabaCreditsReading, type AlibabaCreditsReading } from './alibaba-credits';
+import { ALIBABA_QUOTA_SOURCE } from '../zai-quota/alibaba-quota-monitor';
 import { Wallet, WalletMember } from '../../entities/wallet.entity';
 import { WalletSettings } from '../../entities/wallet-settings.entity';
 import { TenantProvider } from '../../entities/tenant-provider.entity';
@@ -169,6 +171,50 @@ export interface PublicQuotaWalletV2 {
   counter: { today: number; five_h: number; week: number } | null;
   /** Human note (why a number is missing, where the counter comes from). */
   note: string | null;
+  /** RET-1008-A display form (`ALIBABA (Qwen Personal Pro)`). */
+  display_name: string;
+  /** Wallet colour chip from the DB (ALIBABA: null — no DB wallet row). */
+  color: string | null;
+  /** True when the card carries at least one real reading (v1 semantics). */
+  published: boolean;
+  /**
+   * RET-1008-A: headroom over the wallet's WHOLE pool, % (weekly gauge for
+   * MAIN/BACKUP/MM, monthly credit pool for ALIBABA). NULL when the reading
+   * is lost — never a stale number, never a zero.
+   */
+  left_overall_pct: number | null;
+  /** Card alias of `left_overall_pct` (RET-1008-A DoD name). */
+  left_overall: number | null;
+  /**
+   * RET-1008-A: today's allowance in `allocation_unit` (percent points of
+   * the pool, or credits for ALIBABA). NULL when the reading is lost or the
+   * source has not published it yet.
+   */
+  today_allocation: number | null;
+  /** RET-1008-A: today's consumption in `allocation_unit`. */
+  today_used: number | null;
+  /** RET-1008-A: today's allowance still unspent in `allocation_unit`. */
+  today_left: number | null;
+  /** Card alias of `today_left` (RET-1008-A DoD name). */
+  left_today: number | null;
+  /** RET-1008-A owner bar: today_left ÷ today_allocation × 100 (100 = untouched). */
+  left_today_pct: number | null;
+  /** Unit of today_allocation / today_used / today_left. */
+  allocation_unit: 'percent' | 'credits';
+  /** Cumulative locked reserve (display only), % of the pool. */
+  reserve_locked: number | null;
+  /** Reserve unlocked for TODAY (additive when > 0), % of the pool. */
+  reserve_unlockable: number | null;
+  /** Human card state (running | parked | halted | no_data | reading lost). */
+  state: string;
+  /** Same state in the design-enum form (never the `reading lost` literal). */
+  state_code: 'running' | 'parked' | 'halted' | 'no_data' | 'error';
+  /** ISO instant today's allowance unlocks/resets (the wallet's own clock). */
+  unlocks_at: string | null;
+  /** ISO instant of the freshest reading these numbers were read at. */
+  last_reading_at: string | null;
+  /** Read error class (e.g. console_session_expired); null when healthy. */
+  error: string | null;
 }
 
 export interface PublicQuotaFeed {
@@ -231,10 +277,19 @@ const PLAN_BY_NAME: Record<string, string> = {
   MAIN: 'Z.AI Max',
   MM: 'MiniMax',
   BACKUP: 'Z.AI Pro',
+  // RET-1008-A: the ALIBABA card carries no DB wallet row, so its display
+  // form comes from this table alone.
+  ALIBABA: 'Qwen Personal Pro',
 };
 
-/** The card order the owner asked for (RET-811-A). */
-export const CARD_WALLET_ORDER = ['MAIN', 'BACKUP', 'MM', 'GEMINI'] as const;
+/**
+ * The card order (RET-811-A; RET-1008-A adds ALIBABA).
+ *
+ * ALIBABA sits between MAIN and MM — adjacent to both, per the owner's
+ * "Alibaba next to MiniMax and Main". BACKUP and GEMINI keep their trailing
+ * slots; no other relative order changes.
+ */
+export const CARD_WALLET_ORDER = ['MAIN', 'ALIBABA', 'MM', 'BACKUP', 'GEMINI'] as const;
 
 /** The plan chip shown on each card. */
 const PLAN_CHIP_BY_NAME: Record<string, string> = {
@@ -242,7 +297,11 @@ const PLAN_CHIP_BY_NAME: Record<string, string> = {
   BACKUP: 'GLM Coding Pro',
   MM: 'MiniMax token plan',
   GEMINI: 'Google AI Pro $20',
+  ALIBABA: 'Alibaba Model Studio (Qwen)',
 };
+
+/** The governor account the ALIBABA card reads its day terms from (ret934). */
+const ALIBABA_RATION_ACCOUNT = 'alibaba';
 
 /** Wallet -> governor ration account (the account ids are literal ration keys). */
 const RATION_ACCOUNT_BY_WALLET: Record<string, string> = {
@@ -350,11 +409,16 @@ export class PublicQuotaService {
     // Roll fresh rows into the last-known cache (parked wallets keep serving).
     this.updateLastKnown(wallets);
 
+    // RET-1008-A: the ONE credits meter, read once per feed for the ALIBABA
+    // card (same file the zai-quota mirror serves — never a second meter).
+    const alibaba = readAlibabaCreditsReading(nowMs);
+
     return {
       wallets,
-      // RET-811-A: the four wallet cards. Built from the SAME rows the v1
-      // map serves (one source of truth) plus the Gemini counter.
-      wallets_v2: this.buildCards(wallets, ration, nowMs),
+      // RET-811-A: the wallet cards (MAIN, ALIBABA, MM, BACKUP, GEMINI).
+      // Built from the SAME rows the v1 map serves (one source of truth)
+      // plus the Gemini counter and the Alibaba credits meter.
+      wallets_v2: this.buildCards(wallets, ration, nowMs, alibaba),
       // The governor publishes its tick under several key names; `ration.tick_at`
       // already walks the fallback chain (enforce_tick → updated_at →
       // generated_at → last_status.at) so the feed is never null while a
@@ -439,22 +503,29 @@ export class PublicQuotaService {
   }
 
   /**
-   * RET-811-A — the four wallet cards.
+   * RET-811-A — the wallet cards (RET-1008-A adds ALIBABA and the day trio).
    *
    * MAIN / BACKUP / MM are derived from the SAME v1 rows the feed already
    * serves (one source of truth, never a second line calculation). GEMINI
    * has no provider-exposed quota percentage, so its limit fields are null
    * and OUR request counter is served instead (`limit_exposed: false`).
+   * ALIBABA is built from the ONE credits meter + the governor's own
+   * `alibaba` account (see `alibabaCard`).
    */
   private buildCards(
     wallets: Record<PublicWalletName, PublicQuotaWallet>,
     ration: RationState,
     nowMs: number,
+    alibaba: AlibabaCreditsReading,
   ): PublicQuotaWalletV2[] {
     const cards: PublicQuotaWalletV2[] = [];
     for (const name of CARD_WALLET_ORDER) {
       if (name === 'GEMINI') {
         cards.push(this.geminiCard(nowMs));
+        continue;
+      }
+      if (name === 'ALIBABA') {
+        cards.push(this.alibabaCard(ration, alibaba));
         continue;
       }
       const row = wallets[name];
@@ -478,6 +549,27 @@ export class PublicQuotaService {
           : row.formula.rollover_pool_pct !== null && row.formula.rollover_pool_pct > 0
             ? row.formula.rollover_pool_pct
             : gov.rollover;
+      // RET-1008-A day trio (readings only): allocation is the governor's
+      // published line, used is the governor's published spend, left is the
+      // ONE subtraction between them. When the row is last-known (stale)
+      // the trio is NULL — never present an old number as live, never a 0.
+      const readingLost = row.stale;
+      const leftOverall = readingLost ? null : row.weekly_pct_left;
+      const todayAllocation = readingLost ? null : row.allowed_today_pct;
+      const todayUsed = readingLost ? null : row.used_today_pct;
+      const todayLeft =
+        todayAllocation === null || todayUsed === null
+          ? null
+          : round(todayAllocation - todayUsed, 6);
+      const leftTodayPct =
+        todayAllocation !== null && todayAllocation > 0 && todayLeft !== null
+          ? round((todayLeft / todayAllocation) * 100, 2)
+          : null;
+      const stateCode: PublicQuotaWalletV2['state_code'] = row.halted
+        ? 'halted'
+        : row.parked
+          ? 'parked'
+          : 'running';
       cards.push({
         name,
         plan_name: PLAN_CHIP_BY_NAME[name] ?? name,
@@ -501,6 +593,25 @@ export class PublicQuotaService {
         limit_exposed: true,
         counter: null,
         note: row.note,
+        // RET-1008-A additive fields.
+        display_name: displayNameOf(name),
+        color: row.color,
+        published: row.published,
+        left_overall_pct: leftOverall,
+        left_overall: leftOverall,
+        today_allocation: todayAllocation,
+        today_used: todayUsed,
+        today_left: todayLeft,
+        left_today: todayLeft,
+        left_today_pct: leftTodayPct,
+        allocation_unit: 'percent',
+        reserve_locked: gov.locked,
+        reserve_unlockable: reserveTerm,
+        state: readingLost ? 'reading lost' : stateCode,
+        state_code: stateCode,
+        unlocks_at: this.dayResetAt(ration, name),
+        last_reading_at: row.polled_at,
+        error: readingLost ? 'stale_reading' : null,
       });
     }
     return cards;
@@ -527,11 +638,11 @@ export class PublicQuotaService {
   private governorDayTerms(
     ration: RationState,
     name: PublicWalletName,
-  ): { reserve: number | null; rollover: number | null } {
+  ): { reserve: number | null; rollover: number | null; locked: number | null } {
     const account = RATION_ACCOUNT_BY_WALLET[name];
-    if (!account) return { reserve: null, rollover: null };
+    if (!account) return { reserve: null, rollover: null, locked: null };
     const decision = ration.accounts[account]?.decision ?? null;
-    if (!decision) return { reserve: null, rollover: null };
+    if (!decision) return { reserve: null, rollover: null, locked: null };
     return {
       // The chained field wins when the shape publishes it; the pod model's
       // spendable - room is the fallback (RET-811-F2).
@@ -539,6 +650,8 @@ export class PublicQuotaService {
       // The chained seed wins when published; the pod shape's top-level pool
       // (0.0 included) is the fallback.
       rollover: decNum(decision.rollover_seed_pct) ?? decNum(decision.rollover_pool_pct),
+      // RET-1008-A: the cumulative locked reserve, verbatim (display only).
+      locked: decNum(decision.reserve_locked_total_pct),
     };
   }
 
@@ -619,6 +732,127 @@ export class PublicQuotaService {
             .filter(Boolean)
             .join(' · ')
         : counter.note,
+      // RET-1008-A additive fields. GEMINI exposes no pool percentage, so
+      // the day trio stays null — the counter is the only honest reading.
+      display_name: displayNameOf('GEMINI'),
+      color: null,
+      published: counter.available,
+      left_overall_pct: null,
+      left_overall: null,
+      today_allocation: null,
+      today_used: null,
+      today_left: null,
+      left_today: null,
+      left_today_pct: null,
+      allocation_unit: 'percent',
+      reserve_locked: null,
+      reserve_unlockable: null,
+      state: counter.available ? 'no_data' : 'reading lost',
+      state_code: 'no_data',
+      unlocks_at: null,
+      last_reading_at: counter.last_run_at,
+      error: null,
+    };
+  }
+
+  /**
+   * RET-1008-A — the ALIBABA card, between MAIN and MM.
+   *
+   * Readings come from the ONE credits meter file (the same file the
+   * zai-quota mirror serves, parsed with the mirror's own parser) and the
+   * governor's own `alibaba` account. A stale or missing meter is a READING
+   * LOSS: the card serves NULL numbers with `state: 'reading lost'` — never
+   * the stale figures, never a zero, never a second meter. The plan-day cap
+   * is the governor's own published ret934 field; until the governor
+   * publishes it the day figures stay null (slice B owns that rule).
+   */
+  private alibabaCard(ration: RationState, reading: AlibabaCreditsReading): PublicQuotaWalletV2 {
+    const state = reading.state;
+    const decision = ration.accounts[ALIBABA_RATION_ACCOUNT]?.decision ?? null;
+    const governorDayCap =
+      decision === null
+        ? null
+        : (decNum(decision.day_cap_console_credits) ?? decNum(decision.budget_today_est_credits));
+    const unlocksAt =
+      decision === null
+        ? null
+        : typeof decision.own_day_flip_at === 'string'
+          ? decision.own_day_flip_at
+          : null;
+    const halt =
+      decision?.halt === true || decision?.allow === false || decision?.v42_parked === true;
+    const fresh = reading.fresh && state !== null;
+
+    // Stale/missing meter => reading lost: NULL numbers, never the stale
+    // figures, never a zero (the meter's own stale verdict + the RET-936
+    // serve-time age check are both applied by readAlibabaCreditsReading).
+    const leftOverall = fresh && state ? state.pct_left : null;
+    const todayUsed = fresh && state ? state.used_today : null;
+    const todayAllocation = fresh ? governorDayCap : null;
+    const todayLeft =
+      todayAllocation !== null && todayUsed !== null ? round(todayAllocation - todayUsed, 6) : null;
+    const leftTodayPct =
+      todayAllocation !== null && todayAllocation > 0 && todayLeft !== null
+        ? round((todayLeft / todayAllocation) * 100, 2)
+        : null;
+    const reserveLocked = decision ? decNum(decision.reserve_locked_total_pct) : null;
+    const reserveUnlockable = decision ? decNum(decision.reserve_unlocked_pct) : null;
+    const errorCode =
+      reading.file_error ?? (fresh ? (state?.error ?? null) : (state?.error ?? 'stale_reading'));
+    const stateCode: PublicQuotaWalletV2['state_code'] = !fresh
+      ? halt
+        ? 'halted'
+        : 'error'
+      : halt
+        ? 'halted'
+        : 'running';
+
+    return {
+      name: 'ALIBABA',
+      plan_name: PLAN_CHIP_BY_NAME.ALIBABA,
+      source: ALIBABA_QUOTA_SOURCE,
+      // Percent fields of the v1-shaped card stay null: the ALIBABA pool is
+      // a monthly credit pool, so its day numbers are credits, not %.
+      used_today_pct: null,
+      allowed_today_pct: null,
+      base_pct: null,
+      reserve_today_pct: reserveUnlockable,
+      rollover_pct: null,
+      day_resets_at: unlocksAt,
+      five_h_used_pct: null,
+      five_h_resets_at: null,
+      five_h_rule: 'none (monthly credit pool — the token plan exposes no 5-hour window)',
+      weekly_used_pct: leftOverall === null ? null : round(100 - leftOverall, 2),
+      weekly_pct_left: leftOverall,
+      weekly_resets_at: fresh && state ? state.reset_at : null,
+      pace: null,
+      parked: halt,
+      stale: !fresh,
+      polled_at: state?.read_at ?? null,
+      limit_exposed: true,
+      counter: null,
+      note: fresh
+        ? 'monthly credit pool from the credits meter · day figures from the governor plan-day budget'
+        : `credits meter reading lost (${errorCode ?? 'unknown'}) — numbers held back until a fresh read`,
+      // RET-1008-A additive fields.
+      display_name: displayNameOf('ALIBABA'),
+      color: null,
+      published: fresh && (leftOverall !== null || todayAllocation !== null || todayUsed !== null),
+      left_overall_pct: leftOverall,
+      left_overall: leftOverall,
+      today_allocation: todayAllocation,
+      today_used: todayUsed,
+      today_left: todayLeft,
+      left_today: todayLeft,
+      left_today_pct: leftTodayPct,
+      allocation_unit: 'credits',
+      reserve_locked: reserveLocked,
+      reserve_unlockable: reserveUnlockable,
+      state: fresh ? stateCode : 'reading lost',
+      state_code: stateCode,
+      unlocks_at: unlocksAt,
+      last_reading_at: state?.read_at ?? null,
+      error: errorCode,
     };
   }
 
