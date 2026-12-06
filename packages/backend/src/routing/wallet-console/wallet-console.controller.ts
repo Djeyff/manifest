@@ -18,6 +18,7 @@ import {
 import { canonicalWalletName, PublicQuotaService } from './public-quota.service';
 import { QuotaBoardService } from './quota-board.service';
 import { BudgetDailyService } from './budget-daily.service';
+import { WalletOverviewFeed, WalletOverviewService } from './overview.service';
 
 /**
  * Wallet console read/write API (RET-720).
@@ -34,6 +35,7 @@ export class WalletConsoleController {
     private readonly quotaBoard: QuotaBoardService,
     private readonly budgets: BudgetDailyService,
     private readonly publicQuota: PublicQuotaService,
+    private readonly overviewService: WalletOverviewService,
   ) {}
 
   @Get('api/v1/wallets/:id/settings')
@@ -89,6 +91,21 @@ export class WalletConsoleController {
     this.assertEnabled();
     if (!ctx.tenantId) throw new NotFoundException('Wallet not found');
     return { keys: await this.console.listProviderKeys(ctx.tenantId, ctx.userId) };
+  }
+
+  /**
+   * ONE overview feed for the fused wallet console (RET-856-A): the
+   * governor's real numbers — left today, verdict, provider-basis 5h/week,
+   * pace, reserve, rollover, routing — for MAIN / BACKUP / MM, every pct
+   * block carrying its basis + read time, per-source stale flags in meta.
+   * Read-only: the reserve unlock ACTION stays on the RET-776-B intent
+   * endpoint (the feed only points at it).
+   */
+  @Get('api/v1/wallet-console/overview')
+  async getOverview(@TenantCtx() ctx: TenantContext): Promise<WalletOverviewFeed> {
+    this.assertEnabled();
+    if (!ctx.tenantId) throw new NotFoundException('Wallet not found');
+    return this.overviewService.overview(ctx.tenantId, ctx.userId);
   }
 
   /**
