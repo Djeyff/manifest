@@ -159,6 +159,22 @@ const PRIORITY_MAX = 1000;
  */
 export const MANUAL_ACTION_RULING = 'D-2026-12-04-33';
 
+/**
+ * The owner order behind pause-all-except-one / release-others
+ * (RET-1012-G5): D-2026-12-04-36 — "Ok for all and all the above" (owner
+ * msg 2026-12-04 07:52 PM), which adds "Pause everything except one wallet
+ * → one tap". Cited inside the note/reason rows this surface writes.
+ */
+export const MANUAL_OTHERS_RULING = 'D-2026-12-04-36';
+
+/**
+ * The tag that marks a stop as a pause-others stop: pause-others writes it
+ * into every note/reason, and release-others releases ONLY wallets whose
+ * current stop carries this tag — a budget stop, a reading-lost stop or a
+ * stop made by hand with another note is never touched.
+ */
+export const PAUSE_OTHERS_TAG = 'pause-all-except';
+
 /** One call per wallet per 10 s (double-click protection on a money surface). */
 export const MANUAL_ACTION_RATE_LIMIT_MS = 10_000;
 
@@ -192,6 +208,40 @@ export interface WalletManualActionResult {
   audit_id: string | null;
   ruling: MintedRuling | null;
   state: WalletStateView;
+}
+
+/** One wallet's outcome inside a pause-others / release-others answer. */
+export interface WalletOthersOutcome {
+  wallet_id: string;
+  name: string;
+  /** The wallet's state AFTER the call, read back — never assumed. */
+  state: WalletStateView;
+  /** Labels this call flipped (present on acted wallets). */
+  keys_flipped?: string[];
+  intent_written?: boolean;
+  /** Why a wallet was skipped (present on skipped wallets). */
+  why?: string;
+  /** The armed switch lines that forced a skip (boost/drain). */
+  switches?: string[];
+}
+
+/** The pause-others answer (RET-1012-G5): every wallet named + read back. */
+export interface WalletPauseOthersResult {
+  action: 'pause-others';
+  kept_wallet: { id: string; name: string };
+  ruled_by: string;
+  paused: WalletOthersOutcome[];
+  skipped: WalletOthersOutcome[];
+  /** The kept wallet's own state read-back (must still be running). */
+  state: WalletStateView;
+}
+
+/** The release-others answer (RET-1012-G5). */
+export interface WalletReleaseOthersResult {
+  action: 'release-others';
+  ruled_by: string;
+  released: WalletOthersOutcome[];
+  skipped: WalletOthersOutcome[];
 }
 
 /**
@@ -255,6 +305,49 @@ export function manualDrainState(account: string): { on: boolean; line: string |
     obj.sleeping === true ||
     (line !== null && /^DRAIN (ON|ASLEEP)\b/.test(line));
   return { on, line };
+}
+
+/**
+ * The boost-switch state (RET-1012-G5) of one governed account, read from
+ * the published governor pod doc — same reader contract as manualDrainState.
+ * ret670_ration_governor stamps the boost effect under decision.boost_switch
+ * (the effect object or the plain quota-app line). Absent/unreadable = OFF:
+ * the skip must never fire while the owner has not armed the switch.
+ */
+export function manualBoostState(account: string): { on: boolean; line: string | null } {
+  const ration = readRationState();
+  if (!ration.available) return { on: false, line: null };
+  const decision = ration.accounts[account]?.decision;
+  const raw = (decision as { boost_switch?: unknown } | undefined)?.boost_switch;
+  if (!raw) return { on: false, line: null };
+  // the plain-line forms (boost_plain_line): "Boost until …", "BOOST ON …",
+  // "BOOST ASLEEP (curfew …) …" are ON; "BOOST OFF …" is not.
+  const lineOn = (line: string): boolean => /^Boost until\b|^BOOST (ON|ASLEEP)\b/.test(line);
+  if (typeof raw === 'string') return { on: lineOn(raw), line: raw };
+  const obj = raw as {
+    flag_exists?: unknown;
+    active?: unknown;
+    sleeping?: unknown;
+    asleep?: unknown;
+    line?: unknown;
+  };
+  const line = typeof obj.line === 'string' ? obj.line : null;
+  const explicit =
+    obj.flag_exists !== undefined ||
+    obj.active !== undefined ||
+    obj.sleeping !== undefined ||
+    obj.asleep !== undefined;
+  if (explicit) {
+    return {
+      on:
+        obj.flag_exists === true ||
+        obj.active === true ||
+        obj.sleeping === true ||
+        obj.asleep === true,
+      line,
+    };
+  }
+  return { on: line !== null && lineOn(line), line };
 }
 
 /** The intent reason: cites the owner order in square brackets. */
@@ -610,6 +703,13 @@ export class WalletConsoleService {
   /** Last manual-action epoch per wallet id (in-memory; single replica). */
   private readonly lastManualActionAt = new Map<string, number>();
 
+  /**
+   * Last bulk (pause-others / release-others) epoch per rate key — the bulk
+   * call is limited once per kept wallet (`others-pause:<id>`) or once per
+   * tenant (`others-release`), NOT per affected wallet.
+   */
+  private readonly lastOthersActionAt = new Map<string, number>();
+
   /** Injectable clock for the rate-limit window (tests override). */
   protected nowMs(): number {
     return Date.now();
@@ -633,6 +733,195 @@ export class WalletConsoleService {
     return this.manualAction(tenantId, userId, walletId, 'release', input);
   }
 
+  /**
+   * PAUSE ALL EXCEPT ONE (RET-1012-G5, owner order D-2026-12-04-36): one tap
+   * pauses every OTHER wallet the governor governs, through the tick's own
+   * writer shape (applyManualAction — intent rows + key flips + psm park
+   * rows with [park-reason=manual]) with the note
+   * "pause-all-except <kept>, owner".
+   *
+   * - A wallet that is already stopped KEEPS ITS OWN REASON: it is skipped,
+   *   never relabelled (a budget halt or a hand stop is never claimed).
+   * - A wallet with a boost (G5) or a drain (G2) switch on is skipped and
+   *   NAMED in the answer — the levers never fight each other.
+   * - The kept wallet itself is never touched.
+   * - One rate-limit window per kept wallet per 10 s; inner writes do not
+   *   burn the per-wallet windows.
+   * - The answer lists each wallet with its state read back after the call.
+   */
+  async pauseOthers(
+    tenantId: string,
+    userId: string | null,
+    input: { wallet?: unknown; note?: unknown },
+  ): Promise<WalletPauseOthersResult> {
+    await this.assertOwner(tenantId, userId);
+    const keptId = typeof input?.wallet === 'string' ? input.wallet.trim() : '';
+    if (!keptId) {
+      throw new BadRequestException('wallet (the id of the one wallet to KEEP running) is required');
+    }
+    const kept = await this.findWallet(tenantId, keptId);
+    const keptAccounts = await this.governedAccounts(tenantId, kept.id);
+    if (keptAccounts.length === 0) {
+      throw new BadRequestException('no governed account behind this wallet');
+    }
+    this.othersRateLimit(`others-pause:${kept.id}`);
+
+    const wallets = await this.walletRepo.find({ where: { tenant_id: tenantId } });
+    const paused: WalletOthersOutcome[] = [];
+    const skipped: WalletOthersOutcome[] = [];
+    for (const wallet of wallets) {
+      if (wallet.id === kept.id) continue;
+      const name = wallet.name ?? wallet.id;
+      const base = { wallet_id: wallet.id, name };
+      const accounts = await this.governedAccounts(tenantId, wallet.id);
+      if (accounts.length === 0) {
+        skipped.push({ ...base, why: 'no governed account — outside the guard', state: await this.stateViewOf(wallet, tenantId) });
+        continue;
+      }
+      const switches = [
+        ...accounts
+          .map((account) => ({ account, ...manualDrainState(account) }))
+          .filter((d) => d.on)
+          .map((d) => `drain: ${d.line ?? 'DRAIN ON'}`),
+        ...accounts
+          .map((account) => ({ account, ...manualBoostState(account) }))
+          .filter((b) => b.on)
+          .map((b) => `boost: ${b.line ?? 'BOOST ON'}`),
+      ];
+      if (switches.length > 0) {
+        skipped.push({ ...base, why: 'switch armed — skipped', switches, state: await this.stateViewOf(wallet, tenantId) });
+        continue;
+      }
+      const before = await this.stateViewOf(wallet, tenantId);
+      if (before.state !== 'running') {
+        skipped.push({ ...base, why: 'already stopped — keeps its own reason', state: before });
+        continue;
+      }
+      const note = `${PAUSE_OTHERS_TAG} ${kept.name ?? kept.id}, owner [${MANUAL_OTHERS_RULING}]`;
+      try {
+        const result = await this.applyManualAction(tenantId, userId, wallet.id, 'pause', note, {
+          rateKey: `manual:${wallet.id}`,
+          consumeRateLimit: false,
+        });
+        paused.push({
+          ...base,
+          state: result.state,
+          keys_flipped: result.keys_flipped,
+          intent_written: result.intent_written,
+        });
+      } catch (error) {
+        if (error instanceof ConflictException) {
+          skipped.push({ ...base, why: error.message, state: await this.stateViewOf(wallet, tenantId) });
+          continue;
+        }
+        throw error;
+      }
+    }
+    return {
+      action: 'pause-others',
+      kept_wallet: { id: kept.id, name: kept.name ?? kept.id },
+      ruled_by: MANUAL_OTHERS_RULING,
+      paused,
+      skipped,
+      state: await this.stateViewOf(kept, tenantId),
+    };
+  }
+
+  /**
+   * RELEASE THE PAUSE-OTHERS STOPS (RET-1012-G5): releases ONLY the wallets
+   * whose current stop carries the pause-others tag (PAUSE_OTHERS_TAG) in
+   * the intent reason — the tag pause-others wrote. A budget stop, a
+   * reading-lost stop or a stop made by hand with another note is NEVER
+   * released: its latest pause intent either does not exist (governor park)
+   * or carries a different note. One window per tenant per 10 s.
+   */
+  async releaseOthers(
+    tenantId: string,
+    userId: string | null,
+    _input: Record<string, unknown> = {},
+  ): Promise<WalletReleaseOthersResult> {
+    await this.assertOwner(tenantId, userId);
+    this.othersRateLimit('others-release');
+
+    const wallets = await this.walletRepo.find({ where: { tenant_id: tenantId } });
+    const released: WalletOthersOutcome[] = [];
+    const skipped: WalletOthersOutcome[] = [];
+    for (const wallet of wallets) {
+      const name = wallet.name ?? wallet.id;
+      const base = { wallet_id: wallet.id, name };
+      const accounts = await this.governedAccounts(tenantId, wallet.id);
+      if (accounts.length === 0) {
+        skipped.push({ ...base, why: 'no governed account — outside the guard', state: await this.stateViewOf(wallet, tenantId) });
+        continue;
+      }
+      const latestByAccount = await this.latestIntentsByAccount(accounts);
+      const ours = accounts.filter((account) => {
+        const row = latestByAccount.get(account);
+        return row?.action === 'pause' && String(row.reason ?? '').includes(PAUSE_OTHERS_TAG);
+      });
+      const foreign = accounts.filter((account) => {
+        const row = latestByAccount.get(account);
+        return row?.action === 'pause' && !String(row.reason ?? '').includes(PAUSE_OTHERS_TAG);
+      });
+      if (ours.length === 0) {
+        skipped.push({
+          ...base,
+          why: foreign.length > 0
+            ? 'stop made by hand / with another note — never released here'
+            : 'not stopped by pause-others — nothing to release',
+          state: await this.stateViewOf(wallet, tenantId),
+        });
+        continue;
+      }
+      if (foreign.length > 0) {
+        skipped.push({
+          ...base,
+          why: `mixed stops — ${foreign.join(', ')} stopped by hand with another note, wallet left alone`,
+          state: await this.stateViewOf(wallet, tenantId),
+        });
+        continue;
+      }
+      const note = `${PAUSE_OTHERS_TAG} undone, owner [${MANUAL_OTHERS_RULING}]`;
+      try {
+        const result = await this.applyManualAction(tenantId, userId, wallet.id, 'release', note, {
+          rateKey: `manual:${wallet.id}`,
+          consumeRateLimit: false,
+        });
+        released.push({
+          ...base,
+          state: result.state,
+          keys_flipped: result.keys_flipped,
+          intent_written: result.intent_written,
+        });
+      } catch (error) {
+        if (error instanceof ConflictException) {
+          skipped.push({ ...base, why: error.message, state: await this.stateViewOf(wallet, tenantId) });
+          continue;
+        }
+        throw error;
+      }
+    }
+    return { action: 'release-others', ruled_by: MANUAL_OTHERS_RULING, released, skipped };
+  }
+
+  /** One bulk call per rate key per 10 s (same window as the single wallet). */
+  private othersRateLimit(rateKey: string): void {
+    const now = this.nowMs();
+    const last = this.lastOthersActionAt.get(rateKey);
+    if (last !== undefined && now - last < MANUAL_ACTION_RATE_LIMIT_MS) {
+      throw new HttpException(
+        {
+          statusCode: 429,
+          error: 'Too Many Requests',
+          message: `one call per ${MANUAL_ACTION_RATE_LIMIT_MS / 1000} s — slow down`,
+          retry_after_ms: MANUAL_ACTION_RATE_LIMIT_MS - (now - last),
+        },
+        429,
+      );
+    }
+    this.lastOthersActionAt.set(rateKey, now);
+  }
+
   private async manualAction(
     tenantId: string,
     userId: string | null,
@@ -640,8 +929,29 @@ export class WalletConsoleService {
     action: ManualActionKind,
     input: { note?: unknown },
   ): Promise<WalletManualActionResult> {
+    return this.applyManualAction(tenantId, userId, walletId, action, this.validateNote(input?.note), {
+      rateKey: walletId,
+      consumeRateLimit: true,
+    });
+  }
+
+  /**
+   * The one writer shape of the manual surface (RET-1012-G3): intent row ->
+   * key flip + read-back verify + psm_park_log rows -> ledger ruling + audit
+   * row. `consumeRateLimit: false` lets a bulk call (pause-others /
+   * release-others, RET-1012-G5) walk every wallet through this same writer
+   * without burning each wallet's single-call 10 s window — the bulk call is
+   * rate-limited once by its own key instead.
+   */
+  private async applyManualAction(
+    tenantId: string,
+    userId: string | null,
+    walletId: string,
+    action: ManualActionKind,
+    note: string,
+    opts: { rateKey?: string; consumeRateLimit?: boolean } = {},
+  ): Promise<WalletManualActionResult> {
     await this.assertOwner(tenantId, userId);
-    const note = this.validateNote(input?.note);
     const wallet = await this.findWallet(tenantId, walletId);
     const accounts = await this.governedAccounts(tenantId, wallet.id);
     if (accounts.length === 0) {
@@ -662,21 +972,26 @@ export class WalletConsoleService {
       );
     }
 
-    // Rate limit: one call per wallet per 10 s across both verbs.
+    // Rate limit: one call per wallet per 10 s across both verbs. A bulk
+    // call (consumeRateLimit: false) carries its own single window and must
+    // not consume the per-wallet ones.
     const now = this.nowMs();
-    const last = this.lastManualActionAt.get(walletId);
-    if (last !== undefined && now - last < MANUAL_ACTION_RATE_LIMIT_MS) {
-      throw new HttpException(
-        {
-          statusCode: 429,
-          error: 'Too Many Requests',
-          message: `one call per wallet per ${MANUAL_ACTION_RATE_LIMIT_MS / 1000} s — slow down`,
-          retry_after_ms: MANUAL_ACTION_RATE_LIMIT_MS - (now - last),
-        },
-        429,
-      );
+    if (opts.consumeRateLimit !== false) {
+      const rateKey = opts.rateKey ?? walletId;
+      const last = this.lastManualActionAt.get(rateKey);
+      if (last !== undefined && now - last < MANUAL_ACTION_RATE_LIMIT_MS) {
+        throw new HttpException(
+          {
+            statusCode: 429,
+            error: 'Too Many Requests',
+            message: `one call per wallet per ${MANUAL_ACTION_RATE_LIMIT_MS / 1000} s — slow down`,
+            retry_after_ms: MANUAL_ACTION_RATE_LIMIT_MS - (now - last),
+          },
+          429,
+        );
+      }
+      this.lastManualActionAt.set(rateKey, now);
     }
-    this.lastManualActionAt.set(walletId, now);
 
     // The labels the guard's own writer would flip: every member key label
     // that maps to a governed account of THIS wallet. Member keys the ration
