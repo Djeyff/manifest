@@ -147,6 +147,39 @@ export class WalletConsoleController {
   }
 
   /**
+   * PAUSE ALL EXCEPT ONE (RET-1012-G5, owner order D-2026-12-04-36): one tap
+   * pauses every OTHER governed wallet through the tick's own writer shape,
+   * note "pause-all-except <wallet>, owner". Body: { wallet: <kept wallet
+   * id> }. Wallets already stopped keep their own reason; wallets with a
+   * boost/drain switch on are skipped and named; the answer lists every
+   * wallet with its state read back. NOTE the path: under wallet-console
+   * (not /api/v1/wallets/:id/...) so no param route can shadow it.
+   */
+  @Post('api/v1/wallet-console/pause-others')
+  @HttpCode(200)
+  async postPauseOthers(
+    @TenantCtx() ctx: TenantContext,
+    @Body() body: { wallet?: unknown; note?: unknown },
+  ) {
+    this.assertEnabled();
+    if (!ctx.tenantId) throw new NotFoundException('Wallet not found');
+    return this.console.pauseOthers(ctx.tenantId, ctx.userId, body ?? {});
+  }
+
+  /**
+   * RELEASE THE PAUSE-OTHERS STOPS (RET-1012-G5): releases ONLY wallets
+   * whose current stop carries the pause-all-except tag; a budget stop, a
+   * reading-lost stop or a hand-made stop with another note is never freed.
+   */
+  @Post('api/v1/wallet-console/release-others')
+  @HttpCode(200)
+  async postReleaseOthers(@TenantCtx() ctx: TenantContext, @Body() body: Record<string, unknown>) {
+    this.assertEnabled();
+    if (!ctx.tenantId) throw new NotFoundException('Wallet not found');
+    return this.console.releaseOthers(ctx.tenantId, ctx.userId, body ?? {});
+  }
+
+  /**
    * Wallet runtime state (RET-776-B): owner pause / governor park / running,
    * plus the provider-own numbers from the public quota feed.
    *
