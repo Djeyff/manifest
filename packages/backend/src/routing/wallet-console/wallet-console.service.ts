@@ -125,6 +125,16 @@ export interface WalletStateView {
   numbers_stale: boolean;
   last_intent: { action: string; actor: string; at: string } | null;
   keys_active: boolean;
+  /** RET-1012-G4: the G2 drain switch read off the published pod doc. OMITTED when nothing publishes one — the card shows OFF and never invents a switch. */
+  drain_switch?: { on: boolean; asleep: boolean; until: string | null; line: string | null } | null;
+  /** RET-1012-G4: the quota card's published display state, lifted VERBATIM from the v2 feed row (RET-1005 display contract). */
+  card_state?: string | null;
+  /** RET-1012-G4: the card's verdict class, verbatim. */
+  state_code?: 'running' | 'parked' | 'halted' | 'no_data' | 'error' | null;
+  /** RET-1012-G4: the wallet's next day-unlock, verbatim. */
+  unlocks_at?: string | null;
+  /** RET-1012-G4: the card row's read-error class (e.g. stale_reading), verbatim. */
+  error?: string | null;
 }
 
 export interface WalletIntentWriteResult {
@@ -305,6 +315,66 @@ export function manualDrainState(account: string): { on: boolean; line: string |
     obj.sleeping === true ||
     (line !== null && /^DRAIN (ON|ASLEEP)\b/.test(line));
   return { on, line };
+}
+
+/**
+ * RET-1012-G4: the drain switch (G2) of one governed account, for the wallet
+ * card's display. Same reader contract as manualDrainState, plus the display
+ * facts the card needs: asleep (curfew) and the until stamp, taken from the
+ * effect object or parsed out of the plain line. Absent/unreadable = OFF: the
+ * card must never show a switch the owner has not armed.
+ */
+export function manualDrainSwitchState(
+  account: string,
+): { on: boolean; asleep: boolean; until: string | null; line: string | null } {
+  const off = { on: false, asleep: false, until: null, line: null };
+  const ration = readRationState();
+  if (!ration.available) return off;
+  const decision = ration.accounts[account]?.decision;
+  const raw = (decision as { drain_switch?: unknown } | undefined)?.drain_switch;
+  if (!raw) return off;
+  const untilFromLine = (line: string): string | null => {
+    const m = /\buntil\s+(\d{4}-\d{2}-\d{2}T[0-9:.]+Z?)/.exec(line);
+    return m ? m[1] : null;
+  };
+  if (typeof raw === 'string') {
+    return {
+      on: /^DRAIN (ON|ASLEEP)\b/.test(raw),
+      asleep: /^DRAIN ASLEEP\b/.test(raw),
+      until: untilFromLine(raw),
+      line: raw,
+    };
+  }
+  const obj = raw as {
+    flag_exists?: unknown;
+    active?: unknown;
+    sleeping?: unknown;
+    asleep?: unknown;
+    until?: unknown;
+    line?: unknown;
+  };
+  const line = typeof obj.line === 'string' ? obj.line : null;
+  const on =
+    obj.flag_exists === true ||
+    obj.active === true ||
+    obj.sleeping === true ||
+    obj.asleep === true ||
+    (line !== null && /^DRAIN (ON|ASLEEP)\b/.test(line));
+  const until =
+    typeof obj.until === 'string' && obj.until.trim() !== ''
+      ? obj.until
+      : typeof obj.until === 'number' && Number.isFinite(obj.until)
+        ? new Date(obj.until).toISOString()
+        : line !== null
+          ? untilFromLine(line)
+          : null;
+  return {
+    on,
+    asleep:
+      obj.sleeping === true || obj.asleep === true || (line !== null && /^DRAIN ASLEEP\b/.test(line)),
+    until,
+    line,
+  };
 }
 
 /**
@@ -1414,6 +1484,19 @@ export class WalletConsoleService {
       : (settings?.parked ?? false) || governorParked
         ? 'parked_by_governor'
         : 'running';
+    // RET-1012-G4: the drain switch (G2) — the strongest armed line across
+    // the wallet's governed accounts (an armed switch wins; a bare line is
+    // still shown). Nothing published ⇒ the field is OMITTED and the card
+    // shows OFF rather than inventing a switch.
+    let drainSwitch: WalletStateView['drain_switch'] = undefined;
+    for (const account of accounts) {
+      const view = manualDrainSwitchState(account);
+      if (view.on) {
+        drainSwitch = view;
+        break;
+      }
+      if (view.line !== null && drainSwitch === undefined) drainSwitch = view;
+    }
     return {
       wallet_id: wallet.id,
       name: wallet.name,
@@ -1430,6 +1513,7 @@ export class WalletConsoleService {
           }
         : null,
       keys_active: keysActive,
+      ...(drainSwitch !== undefined ? { drain_switch: drainSwitch } : {}),
     };
   }
 

@@ -16,6 +16,7 @@ import {
   WalletStateView,
 } from './wallet-console.service';
 import { canonicalWalletName, PublicQuotaService } from './public-quota.service';
+import type { PublicQuotaFeed, PublicWalletName } from './public-quota.service';
 import { QuotaBoardService } from './quota-board.service';
 import { BudgetDailyService } from './budget-daily.service';
 
@@ -196,23 +197,17 @@ export class WalletConsoleController {
   }
 
   /**
-   * Merge the 4 quota numbers into the state view — ONLY from the public
-   * feed (PublicQuotaService, RET-708), never recomputed here. Feed failure
-   * or an off-feed wallet name serves nulls + numbers_stale:true.
+   * Merge the 4 quota numbers AND the card's published display verdict into
+   * the state view — ONLY from the public feed (PublicQuotaService, RET-708),
+   * never recomputed here. Feed failure or an off-feed wallet name serves
+   * nulls + numbers_stale:true.
    */
   private async mergeQuotaNumbers(state: WalletStateView): Promise<WalletStateView> {
     try {
       const key = canonicalWalletName(state.name);
       if (!key) return state;
-      const row = (await this.publicQuota.feed()).wallets[key];
-      if (!row) return state;
-      return {
-        ...state,
-        daily_left_pct: row.allowed_today_pct,
-        weekly_left_pct: row.weekly_pct_left,
-        read_at: row.polled_at,
-        numbers_stale: row.stale,
-      };
+      const data = await this.publicQuota.feed();
+      return liftCardDisplay(state, data, key);
     } catch {
       return state;
     }
@@ -239,4 +234,42 @@ export class WalletConsoleController {
       throw new NotFoundException('Wallet console is disabled');
     }
   }
+}
+
+/**
+ * RET-1012-G4: the display lift. The 4 quota numbers come from the v1 row
+ * (unchanged since RET-708); the card display fields come VERBATIM from the
+ * v2 row (the RET-1005 display contract — card_state, state_code,
+ * unlocks_at, error). Nothing is recomputed: the feed stays the single
+ * source of truth, the state read just carries it. An absent row/field
+ * stays absent — the card renders "not available yet", never a guess.
+ */
+export function liftCardDisplay(
+  state: WalletStateView,
+  feed: PublicQuotaFeed | null,
+  key: PublicWalletName | null,
+): WalletStateView {
+  if (!feed || !key) return state;
+  const row = feed.wallets[key];
+  const card = feed.wallets_v2?.find((entry) => entry.name === key) ?? null;
+  if (!row && !card) return state;
+  return {
+    ...state,
+    ...(row
+      ? {
+          daily_left_pct: row.allowed_today_pct,
+          weekly_left_pct: row.weekly_pct_left,
+          read_at: row.polled_at,
+          numbers_stale: row.stale,
+        }
+      : {}),
+    ...(card
+      ? {
+          card_state: card.state,
+          state_code: card.state_code,
+          unlocks_at: card.unlocks_at,
+          error: card.error,
+        }
+      : {}),
+  };
 }
