@@ -111,10 +111,14 @@ export class ProviderKeyService {
   /**
    * Selects the key for (tenant, provider, authType): the case-insensitive label
    * match when a label is given, else the first (priority-ordered) default key.
-   * Returns null when no key resolves. getProviderApiKey/getProviderRegion are
-   * thin projections of this — callers that also need the `tenant_providers` row
-   * id (e.g. the proxy, to stamp `agent_messages.tenant_provider_id`) call it
-   * directly so the id selected and the key forwarded can never diverge.
+   * When a label is explicitly pinned and no active key matches (e.g. the
+   * wallet's key was paused to is_active=false by the governor/owner), returns
+   * null instead of silently billing another connection of the same provider —
+   * allowing the custom tier fallback chain to advance to the next hop
+   * (D-2026-12-09-34). getProviderApiKey/getProviderRegion are thin projections
+   * of this — callers that also need the `tenant_providers` row id (e.g. the
+   * proxy, to stamp `agent_messages.tenant_provider_id`) call it directly so
+   * the id selected and the key forwarded can never diverge.
    */
   async selectProviderKey(
     tenantId: string,
@@ -128,11 +132,11 @@ export class ProviderKeyService {
     if (label) {
       const match = keys.find((k) => k.label.toLowerCase() === label.toLowerCase());
       if (match) return match;
-      // A pin that names no connection is a stale route (the key was renamed
-      // or deleted). Serving the default keeps traffic flowing, but it silently
-      // bills a connection the operator did not choose. Throttle identical
-      // warnings so subscription re-reads and fallback retries stay diagnosable
-      // without producing one log line per lookup.
+      // A pinned label that matches no active connection (paused by governor/owner,
+      // renamed, or deleted) must NEVER silently bill keys[0] (e.g. a fenced key
+      // on the same provider). Return null so the custom-tier fallback chain
+      // advances to the next hop (D-2026-12-09-34). Throttle identical warnings so
+      // fallback retries stay diagnosable without flooding logs.
       const warningKey = [tenantId, agentId ?? '', provider.toLowerCase(), authType ?? '', label]
         .join('\0')
         .toLowerCase();
@@ -146,10 +150,11 @@ export class ProviderKeyService {
           if (oldest !== undefined) this.stalePinWarnings.delete(oldest);
         }
         this.logger.warn(
-          `Key label "${forLog(label)}" matches no ${provider} connection for tenant=${tenantId} ` +
-            `authType=${authType ?? 'any'} — falling back to "${forLog(keys[0].label)}"`,
+          `Key label "${forLog(label)}" matches no active ${provider} connection for tenant=${tenantId} ` +
+            `authType=${authType ?? 'any'} — skipping hop (not falling back to "${forLog(keys[0].label)}")`,
         );
       }
+      return null;
     }
     return keys[0];
   }
@@ -159,7 +164,8 @@ export class ProviderKeyService {
    * the provider-key cache instead of assembling the full discovered-model
    * list: the proxy must resolve the same key before forwarding anyway, so a
    * successful check makes that later lookup a cache hit and adds no separate
-   * discovery query to automatic routing.
+   * discovery query to automatic routing. When the route pins a keyLabel, that
+   * exact active key must be present (D-2026-12-09-34).
    */
   async hasRouteCredentials(
     tenantId: string,
@@ -168,6 +174,10 @@ export class ProviderKeyService {
   ): Promise<boolean> {
     if (!route.provider) return false;
     const keys = await this.getProviderKeys(tenantId, route.provider, route.authType, agentId);
+    if (route.keyLabel) {
+      const want = route.keyLabel.toLowerCase();
+      return keys.some((k) => k.label.toLowerCase() === want);
+    }
     return keys.length > 0;
   }
 
@@ -417,6 +427,9 @@ export class ProviderKeyService {
   async isRouteAvailable(tenantId: string, route: ModelRoute, agentId?: string): Promise<boolean> {
     if (!route.provider) {
       return this.isModelAvailable(tenantId, route.model, agentId);
+    }
+    if (route.keyLabel && !(await this.hasRouteCredentials(tenantId, route, agentId))) {
+      return false;
     }
     const providerNames = expandProviderNames([route.provider]);
     const discovered = await this.discoveryService.getModelsForAgent(tenantId, agentId);
