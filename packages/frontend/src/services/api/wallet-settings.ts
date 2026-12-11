@@ -157,6 +157,76 @@ export interface WalletReleaseOthersResult {
   skipped: WalletOthersOutcome[];
 }
 
+/** Per-wallet cockpit override switch keys (RET-1069 / RET-1074). */
+export const WALLET_OVERRIDE_SWITCHES = [
+  'exempt_curfew',
+  'exempt_daily_quota',
+  'ignore_5h_pace',
+] as const;
+
+export type WalletOverrideSwitchKey = (typeof WALLET_OVERRIDE_SWITCHES)[number];
+
+export type WalletOverrideExpiryMode = 'manual' | 'next_curfew' | 'until_timestamp';
+
+export interface WalletOverrideView {
+  wallet_id: string;
+  wallet_name: string;
+  switch_key: WalletOverrideSwitchKey;
+  enabled: boolean;
+  raw_enabled: boolean;
+  expired: boolean;
+  expiry_mode: WalletOverrideExpiryMode;
+  expires_at: string | null;
+  reason: string;
+  updated_at: string | null;
+  updated_by_user_id: string | null;
+  ruling_id: string | null;
+  last_audit_id: string | null;
+}
+
+export interface WalletOverridesGroup {
+  wallet_id: string;
+  wallet_name: string;
+  switches: Record<WalletOverrideSwitchKey, WalletOverrideView>;
+}
+
+export interface WalletOverridesListResult {
+  wallets: WalletOverridesGroup[];
+  active: WalletOverrideView[];
+  active_count: number;
+  published_at: string;
+}
+
+export interface SetWalletOverrideInput {
+  enabled: boolean;
+  expiry_mode?: WalletOverrideExpiryMode;
+  expires_at?: string | null;
+  reason?: string;
+}
+
+export interface SetWalletOverrideResult {
+  override: WalletOverrideView;
+  previous: {
+    enabled: boolean;
+    expiry_mode: WalletOverrideExpiryMode;
+    expires_at: string | null;
+    reason: string;
+  };
+  changed: boolean;
+  audit_id: string | null;
+  undo_token: string | null;
+  ruling: MintedRuling | null;
+}
+
+export interface UndoWalletOverrideResult {
+  reverted: boolean;
+  already_reverted: boolean;
+  reverted_audit_id: string;
+  override: WalletOverrideView;
+  audit_id: string | null;
+  ruling: MintedRuling | null;
+}
+
 /** The patch body accepted by `PUT /wallets/:id/settings`. */
 export interface UpdateWalletSettingsInput {
   drain_day_enabled?: boolean;
@@ -312,6 +382,75 @@ export async function releaseOtherWallets(note?: string): Promise<WalletReleaseO
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(note ? { note } : {}),
   });
+}
+
+/**
+ * List all per-wallet cockpit override switches plus the flat `active` list
+ * (`GET /wallet-console/overrides`, RET-1069).
+ */
+export async function fetchWalletOverrides(): Promise<WalletOverridesListResult> {
+  return getJson<WalletOverridesListResult>('/wallet-console/overrides');
+}
+
+/**
+ * Toggle one per-wallet cockpit override switch
+ * (`PUT /wallets/:id/overrides/:switchKey`, RET-1069).
+ */
+export async function setWalletOverride(
+  walletId: string,
+  switchKey: WalletOverrideSwitchKey,
+  input: SetWalletOverrideInput,
+): Promise<SetWalletOverrideResult> {
+  return fetchMutate<SetWalletOverrideResult>(
+    `/wallets/${encodeURIComponent(walletId)}/overrides/${encodeURIComponent(switchKey)}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+/**
+ * Idempotent 1-click Undo for a prior override change
+ * (`POST /wallet-console/overrides/undo/:auditId`, RET-1069).
+ */
+export async function undoWalletOverride(auditId: string): Promise<UndoWalletOverrideResult> {
+  return fetchMutate<UndoWalletOverrideResult>(
+    `/wallet-console/overrides/undo/${encodeURIComponent(auditId)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    },
+  );
+}
+
+/** Human-readable label for a cockpit override switch key (RET-1074). */
+export function overrideSwitchLabel(switchKey: WalletOverrideSwitchKey): string {
+  if (switchKey === 'exempt_curfew') return 'Exempt from curfew';
+  if (switchKey === 'exempt_daily_quota') return 'Exempt from daily quota';
+  return 'Ignore 5-hour pace';
+}
+
+/** Human-readable expiry summary for active override chips and banners (RET-1074). */
+export function formatOverrideExpiry(
+  expiryMode: WalletOverrideExpiryMode,
+  expiresAt: string | null,
+): string {
+  if (expiryMode === 'manual' || !expiresAt) return 'until turned off';
+  const d = new Date(expiresAt);
+  if (Number.isNaN(d.getTime())) return `until ${expiresAt}`;
+  const formatted = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Santo_Domingo',
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  }).format(d);
+  return expiryMode === 'next_curfew'
+    ? `until next curfew (${formatted} AST)`
+    : `until ${formatted} AST`;
 }
 
 /**

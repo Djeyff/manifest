@@ -4,6 +4,7 @@ import {
   Get,
   HttpCode,
   NotFoundException,
+  Optional,
   Param,
   Post,
   Put,
@@ -18,6 +19,7 @@ import {
 import { canonicalWalletName, PublicQuotaService } from './public-quota.service';
 import { QuotaBoardService } from './quota-board.service';
 import { BudgetDailyService } from './budget-daily.service';
+import { SetWalletOverrideInput, WalletOverridesService } from './wallet-overrides.service';
 
 /**
  * Wallet console read/write API (RET-720).
@@ -34,6 +36,7 @@ export class WalletConsoleController {
     private readonly quotaBoard: QuotaBoardService,
     private readonly budgets: BudgetDailyService,
     private readonly publicQuota: PublicQuotaService,
+    @Optional() private readonly overrides?: WalletOverridesService,
   ) {}
 
   @Get('api/v1/wallets/:id/settings')
@@ -177,6 +180,46 @@ export class WalletConsoleController {
     this.assertEnabled();
     if (!ctx.tenantId) throw new NotFoundException('Wallet not found');
     return this.console.releaseOthers(ctx.tenantId, ctx.userId, body ?? {});
+  }
+
+  /**
+   * List per-wallet cockpit override switches + flat active list (RET-1069).
+   * Lives under /wallet-console/ so no /wallets/:id route can shadow it.
+   */
+  @Get('api/v1/wallet-console/overrides')
+  async getOverrides(@TenantCtx() ctx: TenantContext) {
+    this.assertEnabled();
+    if (!ctx.tenantId || !this.overrides) throw new NotFoundException('Wallet not found');
+    return this.overrides.listOverrides(ctx.tenantId, ctx.userId);
+  }
+
+  /**
+   * Toggle one per-wallet cockpit override switch with expiry, audit & undo token (RET-1069).
+   */
+  @Put('api/v1/wallets/:id/overrides/:switchKey')
+  async putOverride(
+    @TenantCtx() ctx: TenantContext,
+    @Param('id') id: string,
+    @Param('switchKey') switchKey: string,
+    @Body() body: SetWalletOverrideInput,
+  ) {
+    this.assertEnabled();
+    if (!ctx.tenantId || !this.overrides) throw new NotFoundException('Wallet not found');
+    return this.overrides.setOverride(ctx.tenantId, ctx.userId, id, switchKey, body ?? {});
+  }
+
+  /**
+   * Idempotent 1-click Undo for a prior override change (RET-1069).
+   */
+  @Post('api/v1/wallet-console/overrides/undo/:auditId')
+  @HttpCode(200)
+  async postUndoOverride(
+    @TenantCtx() ctx: TenantContext,
+    @Param('auditId') auditId: string,
+  ) {
+    this.assertEnabled();
+    if (!ctx.tenantId || !this.overrides) throw new NotFoundException('Wallet not found');
+    return this.overrides.undoOverride(ctx.tenantId, ctx.userId, auditId);
   }
 
   /**

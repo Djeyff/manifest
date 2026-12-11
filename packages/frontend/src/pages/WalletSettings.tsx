@@ -1,22 +1,32 @@
 import { For, Show, createEffect, createResource, createSignal } from 'solid-js';
 import { Title } from '@solidjs/meta';
 import {
+  WALLET_OVERRIDE_SWITCHES,
   buildKeyBindings,
   bindingRooms,
   fetchProviderKeys,
   fetchWalletAudit,
+  fetchWalletOverrides,
   fetchWalletSettings,
   fetchWalletState,
   fetchWallets,
+  formatOverrideExpiry,
   keysForRoom,
+  overrideSwitchLabel,
   pauseOtherWallets,
   pauseWallet,
   releaseOtherWallets,
   releaseWallet,
+  setWalletOverride,
+  undoWalletOverride,
   updateWalletSettings,
   type ProviderKeyView,
   type WalletAuditRow,
   type WalletListItem,
+  type WalletOverrideExpiryMode,
+  type WalletOverrideSwitchKey,
+  type WalletOverrideView,
+  type WalletOverridesListResult,
   type WalletSettingsView,
   type WalletStateView,
 } from '../services/api/wallet-settings.js';
@@ -60,7 +70,41 @@ interface WalletEntry {
 type PendingManualAction =
   | { kind: 'pause'; walletId: string; displayName: string }
   | { kind: 'release'; walletId: string; displayName: string }
-  | { kind: 'pause-others'; walletId: string; displayName: string };
+  | { kind: 'pause-others'; walletId: string; displayName: string }
+  | {
+      kind: 'override';
+      walletId: string;
+      displayName: string;
+      switchKey: WalletOverrideSwitchKey;
+      nextEnabled: boolean;
+      expiryMode: WalletOverrideExpiryMode;
+      customUntil: string;
+    };
+
+interface SwitchExpiryDraft {
+  mode: WalletOverrideExpiryMode;
+  customUntil: string;
+}
+
+const OVERRIDE_SWITCH_META: Record<
+  WalletOverrideSwitchKey,
+  { title: string; description: string; caution?: string }
+> = {
+  exempt_curfew: {
+    title: 'Exempt from curfew',
+    description: 'Keep this wallet running through overnight curfew (00:30–06:05 SDQ).',
+  },
+  exempt_daily_quota: {
+    title: 'Exempt from daily quota',
+    description: 'Remove the daily ration cap for this wallet (5-hour window pace still holds).',
+  },
+  ignore_5h_pace: {
+    title: 'Ignore 5-hour pace',
+    description: 'Allow burning into the 5-hour safety tail (hard provider 429 cap still binds).',
+    caution:
+      'Caution: ignoring 5-hour pace can burn the 5-hour window down to the provider hard limit and trigger rate-limit stops.',
+  },
+};
 
 function runtimePill(state: WalletStateView | null): {
   label: string;
@@ -93,7 +137,11 @@ function draftFrom(settings: WalletSettingsView): WalletDraft {
 
 export default function WalletSettings() {
   const [bundle, { refetch }] = createResource(async () => {
-    const [wallets, keys] = await Promise.all([fetchWallets(), fetchProviderKeys()]);
+    const [wallets, keys, overrides] = await Promise.all([
+      fetchWallets(),
+      fetchProviderKeys(),
+      fetchWalletOverrides().catch((): WalletOverridesListResult | null => null),
+    ]);
     const entries: WalletEntry[] = await Promise.all(
       wallets.map(async (wallet) => ({
         wallet,
@@ -102,15 +150,20 @@ export default function WalletSettings() {
         audit: await fetchWalletAudit(wallet.id),
       })),
     );
-    return { wallets, keys, entries };
+    return { wallets, keys, entries, overrides };
   });
 
   const [drafts, setDrafts] = createSignal<Record<string, WalletDraft>>({});
+  const [expiryDrafts, setExpiryDrafts] = createSignal<Record<string, SwitchExpiryDraft>>({});
   const [saving, setSaving] = createSignal<string | null>(null);
   const [acting, setActing] = createSignal<string | null>(null);
   const [pendingAction, setPendingAction] = createSignal<PendingManualAction | null>(null);
   const [actionNote, setActionNote] = createSignal('');
-  const [status, setStatus] = createSignal<{ tone: 'ok' | 'danger'; text: string } | null>(null);
+  const [status, setStatus] = createSignal<{
+    tone: 'ok' | 'danger';
+    text: string;
+    undoAuditId?: string | null;
+  } | null>(null);
 
   // Seed a draft per wallet the first time its settings arrive, and re-seed
   // after a save (the server's own values win over the draft).
@@ -188,6 +241,73 @@ export default function WalletSettings() {
     }
   };
 
+  const switchDraftKey = (walletId: string, switchKey: WalletOverrideSwitchKey) =>
+    `${walletId}:${switchKey}`;
+
+  const getExpiryDraft = (
+    walletId: string,
+    switchKey: WalletOverrideSwitchKey,
+    current?: WalletOverrideView,
+  ): SwitchExpiryDraft => {
+    const saved = expiryDrafts()[switchDraftKey(walletId, switchKey)];
+    if (saved) return saved;
+    return {
+      mode: current?.enabled ? current.expiry_mode : 'manual',
+      customUntil: current?.expires_at ? current.expires_at.slice(0, 16) : '',
+    };
+  };
+
+  const patchExpiryDraft = (
+    walletId: string,
+    switchKey: WalletOverrideSwitchKey,
+    patch: Partial<SwitchExpiryDraft>,
+    current?: WalletOverrideView,
+  ) => {
+    const key = switchDraftKey(walletId, switchKey);
+    const prev = getExpiryDraft(walletId, switchKey, current);
+    setExpiryDrafts((all) => ({ ...all, [key]: { ...prev, ...patch } }));
+  };
+
+  const runUndoOverride = async (auditId: string, fallbackDisable?: WalletOverrideView) => {
+    setActing(`undo:${auditId}`);
+    setStatus(null);
+    try {
+      const res = await undoWalletOverride(auditId);
+      const label = overrideSwitchLabel(res.override.switch_key);
+      const ruling = res.ruling?.id ? ` · ruling ${res.ruling.id}` : '';
+      setStatus({
+        tone: 'ok',
+        text: res.already_reverted
+          ? `${res.override.wallet_name} · ${label} was already reverted.`
+          : `Reverted ${res.override.wallet_name} · ${label} to ${res.override.enabled ? 'ON' : 'OFF'}${ruling}.`,
+      });
+      await refetch();
+    } catch (err) {
+      if (fallbackDisable) {
+        try {
+          await setWalletOverride(fallbackDisable.wallet_id, fallbackDisable.switch_key, {
+            enabled: false,
+            reason: 'Cleared from active-overrides banner',
+          });
+          setStatus({
+            tone: 'ok',
+            text: `Turned off ${fallbackDisable.wallet_name} · ${overrideSwitchLabel(fallbackDisable.switch_key)}.`,
+          });
+          await refetch();
+          return;
+        } catch {
+          // surface original error below
+        }
+      }
+      setStatus({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : 'Could not undo the override change.',
+      });
+    } finally {
+      setActing(null);
+    }
+  };
+
   const openConfirm = (next: PendingManualAction) => {
     setPendingAction(next);
     setActionNote('');
@@ -217,6 +337,31 @@ export default function WalletSettings() {
           tone: 'ok',
           text: `${action.displayName} released — keys flipped ON: ${flipped}${ruling}.`,
         });
+      } else if (action.kind === 'override') {
+        let expiresAt: string | null | undefined;
+        if (action.nextEnabled && action.expiryMode === 'until_timestamp') {
+          const parsed = new Date(action.customUntil);
+          if (!action.customUntil || Number.isNaN(parsed.getTime())) {
+            throw new Error('Choose a valid future date and time for custom expiry.');
+          }
+          expiresAt = parsed.toISOString();
+        }
+        const res = await setWalletOverride(action.walletId, action.switchKey, {
+          enabled: action.nextEnabled,
+          expiry_mode: action.nextEnabled ? action.expiryMode : 'manual',
+          expires_at: action.nextEnabled && action.expiryMode === 'until_timestamp' ? expiresAt : null,
+          reason: note,
+        });
+        const label = overrideSwitchLabel(action.switchKey);
+        const ruling = res.ruling?.id ? ` · ruling ${res.ruling.id}` : '';
+        const expiryText = res.override.enabled
+          ? ` (${formatOverrideExpiry(res.override.expiry_mode, res.override.expires_at)})`
+          : '';
+        setStatus({
+          tone: 'ok',
+          text: `${action.displayName} · ${label} ${res.override.enabled ? 'ON' : 'OFF'}${expiryText}${ruling}.`,
+          undoAuditId: res.undo_token,
+        });
       } else {
         const res = await pauseOtherWallets(action.walletId, note);
         const pausedNames = res.paused.map((w) => w.name).join(', ') || 'none';
@@ -230,6 +375,7 @@ export default function WalletSettings() {
       }
       setPendingAction(null);
       setActionNote('');
+      setActing(null);
       await refetch();
     } catch (err) {
       setStatus({
@@ -301,33 +447,103 @@ export default function WalletSettings() {
             <Show when={status()}>
               {(note) => (
                 <div role={note().tone === 'danger' ? 'alert' : 'status'}>
-                  <Callout tone={note().tone === 'danger' ? 'danger' : 'info'}>{note().text}</Callout>
+                  <Callout tone={note().tone === 'danger' ? 'danger' : 'info'}>
+                    <div class="wc-status-bar">
+                      <span>{note().text}</span>
+                      <Show when={note().undoAuditId}>
+                        {(auditId) => (
+                          <button
+                            type="button"
+                            class="pq-btn"
+                            disabled={acting() !== null}
+                            onClick={() => void runUndoOverride(auditId())}
+                          >
+                            {acting() === `undo:${auditId()}` ? 'Undoing…' : 'Undo'}
+                          </button>
+                        )}
+                      </Show>
+                    </div>
+                  </Callout>
                 </div>
               )}
             </Show>
 
             <Show
-              when={data().entries.some(
-                (e) =>
-                  e.state?.state === 'paused_by_owner' || e.state?.state === 'parked_by_governor',
-              )}
+              when={
+                (data().overrides?.active_count ?? 0) > 0 ||
+                data().entries.some(
+                  (e) =>
+                    e.state?.state === 'paused_by_owner' || e.state?.state === 'parked_by_governor',
+                )
+              }
             >
-              <div class="wc-override-banner" role="region" aria-label="Active wallet stops">
+              <div class="wc-override-banner" role="region" aria-label="Active overrides and wallet stops">
                 <div class="wc-override-banner__text">
-                  <strong>Active wallet stops:</strong>{' '}
-                  {data()
-                    .entries.filter(
+                  <Show when={(data().overrides?.active_count ?? 0) > 0}>
+                    <div>
+                      <strong>Active overrides ({data().overrides!.active_count}):</strong>
+                      <div class="wc-override-banner__items">
+                        <For each={data().overrides!.active}>
+                          {(item) => (
+                            <span class="wc-override-chip">
+                              <span>
+                                {item.wallet_name} · {overrideSwitchLabel(item.switch_key)} (
+                                {formatOverrideExpiry(item.expiry_mode, item.expires_at)})
+                              </span>
+                              <button
+                                type="button"
+                                class="pq-btn"
+                                disabled={acting() !== null}
+                                onClick={() => {
+                                  if (item.last_audit_id) {
+                                    void runUndoOverride(item.last_audit_id, item);
+                                  } else {
+                                    openConfirm({
+                                      kind: 'override',
+                                      walletId: item.wallet_id,
+                                      displayName: item.wallet_name,
+                                      switchKey: item.switch_key,
+                                      nextEnabled: false,
+                                      expiryMode: 'manual',
+                                      customUntil: '',
+                                    });
+                                  }
+                                }}
+                              >
+                                {item.last_audit_id ? 'Undo' : 'Turn off'}
+                              </button>
+                            </span>
+                          )}
+                        </For>
+                      </div>
+                    </div>
+                  </Show>
+                  <Show
+                    when={data().entries.some(
                       (e) =>
                         e.state?.state === 'paused_by_owner' ||
                         e.state?.state === 'parked_by_governor',
-                    )
-                    .map(
-                      (e) =>
-                        `${e.wallet.name} (${
-                          e.state?.state === 'paused_by_owner' ? 'paused by you' : 'parked by governor'
-                        })`,
-                    )
-                    .join(' · ')}
+                    )}
+                  >
+                    <div>
+                      <strong>Active wallet stops:</strong>{' '}
+                      {data()
+                        .entries.filter(
+                          (e) =>
+                            e.state?.state === 'paused_by_owner' ||
+                            e.state?.state === 'parked_by_governor',
+                        )
+                        .map(
+                          (e) =>
+                            `${e.wallet.name} (${
+                              e.state?.state === 'paused_by_owner'
+                                ? 'paused by you'
+                                : 'parked by governor'
+                            })`,
+                        )
+                        .join(' · ')}
+                    </div>
+                  </Show>
                 </div>
                 <Show when={data().entries.some((e) => e.state?.state === 'paused_by_owner')}>
                   <button
@@ -443,13 +659,31 @@ export default function WalletSettings() {
                               ? 'Flips governed keys OFF immediately ([park-reason=manual]). Custom-tier fallback takes over; an owner-paused wallet is never auto-released until you click Release.'
                               : act.kind === 'release'
                                 ? 'Turns governed keys back ON and writes a resume intent. Governor budget and 5-hour caps still enforce from the next tick.'
-                                : `Pauses every other active wallet while keeping ${act.displayName} running. Wallets with an armed drain switch are skipped.`;
+                                : act.kind === 'override'
+                                  ? `${act.nextEnabled ? 'Enable' : 'Disable'} "${overrideSwitchLabel(act.switchKey)}" for ${act.displayName}${
+                                      act.nextEnabled
+                                        ? ` (${
+                                            act.expiryMode === 'manual'
+                                              ? 'until you turn it off'
+                                              : act.expiryMode === 'next_curfew'
+                                                ? 'until next curfew 00:30 AST'
+                                                : `until ${act.customUntil || 'selected time'}`
+                                          })`
+                                        : ''
+                                    }. Audited with a minted ruling and 1-click Undo.${
+                                      act.nextEnabled && OVERRIDE_SWITCH_META[act.switchKey].caution
+                                        ? ` ${OVERRIDE_SWITCH_META[act.switchKey].caution}`
+                                        : ''
+                                    }`
+                                  : `Pauses every other active wallet while keeping ${act.displayName} running. Wallets with an armed drain switch are skipped.`;
                           const confirmLabel =
                             act.kind === 'pause'
                               ? 'Confirm pause'
                               : act.kind === 'release'
                                 ? 'Confirm release'
-                                : 'Confirm pause others';
+                                : act.kind === 'override'
+                                  ? `Confirm ${act.nextEnabled ? 'enable' : 'disable'}`
+                                  : 'Confirm pause others';
                           return (
                             <div class="wc-confirm-box" role="alertdialog" aria-label={confirmLabel}>
                               <p class="wc-confirm-box__text">{explanation}</p>
@@ -465,7 +699,8 @@ export default function WalletSettings() {
                                 <button
                                   type="button"
                                   class={
-                                    act.kind === 'release'
+                                    act.kind === 'release' ||
+                                    (act.kind === 'override' && !act.nextEnabled)
                                       ? 'pq-btn pq-btn--primary'
                                       : 'pq-btn wc-btn--danger'
                                   }
@@ -487,6 +722,117 @@ export default function WalletSettings() {
                           );
                         })()}
                       </Show>
+
+                      <div
+                        class="wc-switches-section"
+                        role="region"
+                        aria-label={`Governor override switches for ${displayName()}`}
+                      >
+                        <div class="wc-panel__title">
+                          Governor override switches{' '}
+                          <span class="sub">owner-only · expiry · audited · 1-click undo</span>
+                        </div>
+                        <div class="wc-switches-grid">
+                          <For each={WALLET_OVERRIDE_SWITCHES}>
+                            {(switchKey) => {
+                              const walletGroup = () =>
+                                data().overrides?.wallets.find(
+                                  (w) => w.wallet_id === entry.wallet.id,
+                                );
+                              const current = () => walletGroup()?.switches[switchKey];
+                              const isOn = () => current()?.enabled === true;
+                              const meta = OVERRIDE_SWITCH_META[switchKey];
+                              const expDraft = () =>
+                                getExpiryDraft(entry.wallet.id, switchKey, current());
+                              return (
+                                <div
+                                  class={`wc-switch-card${isOn() ? ' wc-switch-card--active' : ''}`}
+                                >
+                                  <div class="wc-switch-card__head">
+                                    <span class="wc-switch-card__title">{meta.title}</span>
+                                    <Pill tone={isOn() ? 'warn' : 'neutral'}>
+                                      {isOn() ? 'ON' : 'OFF'}
+                                    </Pill>
+                                  </div>
+                                  <span class="wc-field__hint">{meta.description}</span>
+                                  <Show when={isOn()}>
+                                    <span class="wc-note">
+                                      Active{' '}
+                                      {formatOverrideExpiry(
+                                        current()!.expiry_mode,
+                                        current()!.expires_at,
+                                      )}
+                                    </span>
+                                  </Show>
+                                  <div class="wc-switch-card__controls">
+                                    <label
+                                      class="wc-field__label"
+                                      for={`expiry-${entry.wallet.id}-${switchKey}`}
+                                    >
+                                      Expiry
+                                    </label>
+                                    <select
+                                      id={`expiry-${entry.wallet.id}-${switchKey}`}
+                                      class="wc-input"
+                                      value={expDraft().mode}
+                                      disabled={acting() !== null}
+                                      onChange={(e) =>
+                                        patchExpiryDraft(
+                                          entry.wallet.id,
+                                          switchKey,
+                                          {
+                                            mode: e.currentTarget.value as WalletOverrideExpiryMode,
+                                          },
+                                          current(),
+                                        )
+                                      }
+                                    >
+                                      <option value="manual">Until I turn it off</option>
+                                      <option value="next_curfew">Until next curfew (00:30 AST)</option>
+                                      <option value="until_timestamp">Custom timestamp</option>
+                                    </select>
+                                    <Show when={expDraft().mode === 'until_timestamp'}>
+                                      <input
+                                        type="datetime-local"
+                                        class="wc-input"
+                                        aria-label={`Custom expiry for ${meta.title}`}
+                                        value={expDraft().customUntil}
+                                        disabled={acting() !== null}
+                                        onInput={(e) =>
+                                          patchExpiryDraft(
+                                            entry.wallet.id,
+                                            switchKey,
+                                            { customUntil: e.currentTarget.value },
+                                            current(),
+                                          )
+                                        }
+                                      />
+                                    </Show>
+                                    <button
+                                      type="button"
+                                      class={isOn() ? 'pq-btn' : 'pq-btn pq-btn--primary'}
+                                      disabled={acting() !== null}
+                                      onClick={() =>
+                                        openConfirm({
+                                          kind: 'override',
+                                          walletId: entry.wallet.id,
+                                          displayName: displayName(),
+                                          switchKey,
+                                          nextEnabled: !isOn(),
+                                          expiryMode: expDraft().mode,
+                                          customUntil: expDraft().customUntil,
+                                        })
+                                      }
+                                    >
+                                      {isOn() ? `Turn off ${meta.title}` : `Turn on ${meta.title}`}
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            }}
+                          </For>
+                        </div>
+                      </div>
 
                       <div class="wc-budget-line__grid">
                         <div>
