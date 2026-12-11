@@ -667,6 +667,51 @@ describe('ProviderKeyService', () => {
         undefined,
       );
     });
+    it('returns false when a route pins a keyLabel whose key is paused even if another key is active', async () => {
+      jest.spyOn(svc, 'getProviderKeys').mockResolvedValue([
+        {
+          id: 'fenced-1',
+          label: 'KaanAssistV2',
+          priority: 0,
+          apiKey: 'decrypted',
+          region: null,
+        },
+      ]);
+      discoveryService.getModelsForAgent.mockResolvedValue([
+        discovered('zai', 'glm-5.4', 'api_key'),
+      ]);
+
+      await expect(
+        svc.isRouteAvailable(
+          'tenant-1',
+          { provider: 'zai', authType: 'api_key', model: 'glm-5.4', keyLabel: 'RCR Main' },
+          'agent-1',
+        ),
+      ).resolves.toBe(false);
+    });
+
+    it('returns true when a route pins an active keyLabel matching case-insensitively', async () => {
+      jest.spyOn(svc, 'getProviderKeys').mockResolvedValue([
+        {
+          id: 'main-1',
+          label: 'RCR Main',
+          priority: 0,
+          apiKey: 'decrypted',
+          region: null,
+        },
+      ]);
+      discoveryService.getModelsForAgent.mockResolvedValue([
+        discovered('zai', 'glm-5.4', 'api_key'),
+      ]);
+
+      await expect(
+        svc.isRouteAvailable(
+          'tenant-1',
+          { provider: 'zai', authType: 'api_key', model: 'glm-5.4', keyLabel: 'rcr main' },
+          'agent-1',
+        ),
+      ).resolves.toBe(true);
+    });
   });
 
   describe('hasRouteCredentials', () => {
@@ -688,6 +733,26 @@ describe('ProviderKeyService', () => {
 
       await expect(svc.hasRouteCredentials('tenant-1', pinned, 'agent-1')).resolves.toBe(true);
       expect(getProviderKeys).toHaveBeenCalledWith('tenant-1', 'openai', 'api_key', 'agent-1');
+    });
+
+    it('rejects routes whose pinned keyLabel is paused/missing even when another key exists', async () => {
+      jest.spyOn(svc, 'getProviderKeys').mockResolvedValue([
+        {
+          id: 'fenced-1',
+          label: 'KaanAssistV2',
+          priority: 0,
+          apiKey: 'decrypted',
+          region: null,
+        },
+      ]);
+
+      await expect(
+        svc.hasRouteCredentials(
+          'tenant-1',
+          { provider: 'zai', authType: 'api_key', model: 'glm-5.4', keyLabel: 'RCR Main' },
+          'agent-1',
+        ),
+      ).resolves.toBe(false);
     });
 
     it('rejects routes whose provider-key chain is empty', async () => {

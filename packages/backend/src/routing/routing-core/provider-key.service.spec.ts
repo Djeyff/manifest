@@ -55,17 +55,17 @@ describe('ProviderKeyService — selection projections', () => {
       expect(sel?.id).toBe('up-work');
     });
 
-    it('falls back to the first key when the label does not match', async () => {
+    it('returns null when a pinned label matches no active key (paused/deleted pin never bills another key)', async () => {
       jest
         .spyOn(svc, 'getProviderKeys')
-        .mockResolvedValue([key({ id: 'up-default', label: 'Default' })]);
-      const sel = await svc.selectProviderKey('u', 'openai', 'api_key', 'nonexistent');
-      expect(sel?.id).toBe('up-default');
+        .mockResolvedValue([key({ id: 'up-fenced', label: 'KaanAssistV2' })]);
+      const sel = await svc.selectProviderKey('u', 'zai', 'api_key', 'RCR Main');
+      expect(sel).toBeNull();
     });
 
-    // Serving the default key silently bills a connection the operator never
-    // chose. The fallback stays (traffic keeps flowing) but it must be visible.
-    it('warns when a supplied label matches no connection', async () => {
+    // A paused or deleted pin returns null so the custom-tier fallback chain
+    // advances to the next hop instead of silently billing keys[0].
+    it('warns and returns null when a supplied label matches no active connection', async () => {
       jest
         .spyOn(svc, 'getProviderKeys')
         .mockResolvedValue([key({ id: 'up-default', label: 'Default' })]);
@@ -73,10 +73,12 @@ describe('ProviderKeyService — selection projections', () => {
         .spyOn(svc['logger'], 'warn')
         .mockImplementation(() => undefined as unknown as void);
 
-      await svc.selectProviderKey('u', 'openai', 'api_key', 'Retired');
+      const sel = await svc.selectProviderKey('u', 'openai', 'api_key', 'Retired');
 
+      expect(sel).toBeNull();
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('"Retired"'));
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('"Default"'));
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('skipping hop'));
     });
 
     it('throttles repeated warnings for the same stale pin', async () => {
