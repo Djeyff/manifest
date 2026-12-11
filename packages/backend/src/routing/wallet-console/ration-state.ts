@@ -69,10 +69,21 @@ export interface RationDecision {
   budget_today_est_credits?: number | null;
   /** RET-670-V4.2 pod shape: room left after the owner floor (% points). */
   v42_room_pct?: number | null;
+  /** RET-670-V4.2 pod shape: nested provider truth (authoritative unlocked reserve & room). */
+  v42_provider_truth?: {
+    room_pct?: number | null;
+    reserve_unlocked_pct?: number | null;
+  } | null;
   /** Older v41 spendable line (the fallback pair for v41_provider_truth.room_pct). */
   v41_spendable_today_pct?: number | null;
-  /** RET-670-V4.2 pod shape: nested provider truth (only room_pct is read). */
-  v41_provider_truth?: { room_pct?: number | null } | null;
+  /** RET-670-V4.2 pod shape: nested provider truth (room_pct & optional reserve_unlocked_pct). */
+  v41_provider_truth?: {
+    room_pct?: number | null;
+    reserve_unlocked_pct?: number | null;
+  } | null;
+  /** Burn-marathon flag (RET-1031) when published on the decision. */
+  marathon?: boolean;
+  burn_marathon?: boolean;
   drain_day?: boolean;
   drain_window?: boolean;
   day_index?: number;

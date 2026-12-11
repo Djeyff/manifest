@@ -643,10 +643,17 @@ export class PublicQuotaService {
     if (!account) return { reserve: null, rollover: null, locked: null };
     const decision = ration.accounts[account]?.decision ?? null;
     if (!decision) return { reserve: null, rollover: null, locked: null };
+    // RET-1119-B (D-2026-12-09-03): prefer explicit `reserve_unlocked_pct`
+    // wherever published (top-level or nested `v42_provider_truth` /
+    // `v41_provider_truth`) so a real `0.0` never falls through to
+    // `spendable - room` and mislabels burn-marathon / dry-all window headroom
+    // as unlocked reserve.
+    const explicitReserve =
+      decNum(decision.reserve_unlocked_pct) ??
+      decNum(decision.v42_provider_truth?.reserve_unlocked_pct) ??
+      decNum(decision.v41_provider_truth?.reserve_unlocked_pct);
     return {
-      // The chained field wins when the shape publishes it; the pod model's
-      // spendable - room is the fallback (RET-811-F2).
-      reserve: decNum(decision.reserve_unlocked_pct) ?? this.podUnlockedReserve(decision),
+      reserve: explicitReserve ?? this.podUnlockedReserve(decision),
       // The chained seed wins when published; the pod shape's top-level pool
       // (0.0 included) is the fallback.
       rollover: decNum(decision.rollover_seed_pct) ?? decNum(decision.rollover_pool_pct),
@@ -660,12 +667,13 @@ export class PublicQuotaService {
    *
    * The ONE subtraction the governor's own release_stage text states for the
    * RET-670-V4.2 "room" shape (spendable = room + explicit unlocked
-   * reserve). The v42 pair is read first; the v41 pair is the older nested
-   * fallback. The result is rounded to the governor's own 6-dp publication
-   * precision so the float subtraction never invents a 17-digit term. Null
-   * only when the decision carries no usable/room pair at all.
+   * reserve). Skipped when the decision is in burn-marathon / drain override
+   * mode (RET-1119-B), where spendable > room reflects lifted window headroom
+   * rather than unlocked reserve. The v42 pair is read first; the v41 pair is
+   * the older nested fallback. Rounded to 6-dp publication precision.
    */
   private podUnlockedReserve(decision: RationDecision): number | null {
+    if (this.isMarathonOrOverrideSpendable(decision)) return 0;
     const usable42 = decNum(decision.v42_spendable_today_pct);
     const room42 = decNum(decision.v42_room_pct);
     if (usable42 !== null && room42 !== null) return round(Math.max(0, usable42 - room42), 6);
@@ -673,6 +681,25 @@ export class PublicQuotaService {
     const room41 = decNum(decision.v41_provider_truth?.room_pct);
     if (usable41 !== null && room41 !== null) return round(Math.max(0, usable41 - room41), 6);
     return null;
+  }
+
+  /**
+   * Detects burn-marathon / drain-override shapes where `v42_spendable_today_pct`
+   * is lifted to provider window headroom rather than `room + unlocked_reserve`
+   * (RET-1119-B, D-2026-12-09-03).
+   */
+  private isMarathonOrOverrideSpendable(decision: RationDecision): boolean {
+    if (decision.marathon === true || decision.burn_marathon === true) return true;
+    const model = (decision.ration_model ?? '').toLowerCase();
+    const stage = (decision.release_stage ?? '').toLowerCase();
+    if (model.includes('marathon') || stage.includes('marathon')) return true;
+    if (
+      Array.isArray(decision.reasons) &&
+      decision.reasons.some((r) => typeof r === 'string' && r.toLowerCase().includes('marathon'))
+    ) {
+      return true;
+    }
+    return false;
   }
 
   /**

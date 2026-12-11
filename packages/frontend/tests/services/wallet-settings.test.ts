@@ -17,12 +17,13 @@ beforeEach(() => {
   calls = [];
   vi.stubGlobal('fetch', async (url: string) => {
     calls.push(String(url));
+    const payload = String(url).endsWith('/wallet-console/keys')
+      ? { keys }
+      : { wallets: [], settings: {}, state: {}, audit: [] };
     return {
       ok: true,
-      json: async () =>
-        String(url).endsWith('/wallet-console/keys')
-          ? { keys }
-          : { wallets: [], settings: {}, audit: [] },
+      json: async () => payload,
+      text: async () => JSON.stringify(payload),
     } as unknown as Response;
   });
 });
@@ -48,5 +49,27 @@ describe('wallet settings client paths', () => {
     await fetchWalletSettings('w-main');
     await fetchWalletAudit('w-main');
     expect(calls.some((c) => c.endsWith('/wallets/keys'))).toBe(false);
+  });
+
+  it('calls the RET-1012-G3/G5 manual pause, release, and state endpoints', async () => {
+    const {
+      fetchWalletState,
+      pauseWallet,
+      releaseWallet,
+      pauseOtherWallets,
+      releaseOtherWallets,
+    } = await import('../../src/services/api/wallet-settings.js');
+    await fetchWalletState('w-main');
+    await pauseWallet('w-main', 'maintenance');
+    await releaseWallet('w-main');
+    await pauseOtherWallets('w-main');
+    await releaseOtherWallets();
+    expect(calls).toEqual([
+      '/api/v1/wallets/w-main/state',
+      '/api/v1/wallets/w-main/pause',
+      '/api/v1/wallets/w-main/release',
+      '/api/v1/wallet-console/pause-others',
+      '/api/v1/wallet-console/release-others',
+    ]);
   });
 });

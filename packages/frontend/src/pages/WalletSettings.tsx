@@ -6,13 +6,19 @@ import {
   fetchProviderKeys,
   fetchWalletAudit,
   fetchWalletSettings,
+  fetchWalletState,
   fetchWallets,
   keysForRoom,
+  pauseOtherWallets,
+  pauseWallet,
+  releaseOtherWallets,
+  releaseWallet,
   updateWalletSettings,
   type ProviderKeyView,
   type WalletAuditRow,
   type WalletListItem,
   type WalletSettingsView,
+  type WalletStateView,
 } from '../services/api/wallet-settings.js';
 import { walletDisplayName } from '../services/api/wallet-options.js';
 import { Callout, Pill } from '../components/wallet-console/Console';
@@ -43,11 +49,31 @@ interface WalletDraft {
   bindings: Record<string, string>;
 }
 
-/** One wallet with its settings and audit trail. */
+/** One wallet with its settings, runtime state, and audit trail. */
 interface WalletEntry {
   wallet: WalletListItem;
   settings: WalletSettingsView;
+  state: WalletStateView | null;
   audit: WalletAuditRow[];
+}
+
+type PendingManualAction =
+  | { kind: 'pause'; walletId: string; displayName: string }
+  | { kind: 'release'; walletId: string; displayName: string }
+  | { kind: 'pause-others'; walletId: string; displayName: string };
+
+function runtimePill(state: WalletStateView | null): {
+  label: string;
+  tone: 'ok' | 'warn' | 'danger' | 'neutral';
+} {
+  if (!state) return { label: 'State unavailable', tone: 'neutral' };
+  if (state.state === 'paused_by_owner') {
+    return { label: 'Paused by you (manual hold)', tone: 'danger' };
+  }
+  if (state.state === 'parked_by_governor') {
+    return { label: 'Parked by governor', tone: 'warn' };
+  }
+  return { label: 'Running', tone: 'ok' };
 }
 
 function draftFrom(settings: WalletSettingsView): WalletDraft {
@@ -72,6 +98,7 @@ export default function WalletSettings() {
       wallets.map(async (wallet) => ({
         wallet,
         settings: await fetchWalletSettings(wallet.id),
+        state: await fetchWalletState(wallet.id).catch(() => null),
         audit: await fetchWalletAudit(wallet.id),
       })),
     );
@@ -80,6 +107,9 @@ export default function WalletSettings() {
 
   const [drafts, setDrafts] = createSignal<Record<string, WalletDraft>>({});
   const [saving, setSaving] = createSignal<string | null>(null);
+  const [acting, setActing] = createSignal<string | null>(null);
+  const [pendingAction, setPendingAction] = createSignal<PendingManualAction | null>(null);
+  const [actionNote, setActionNote] = createSignal('');
   const [status, setStatus] = createSignal<{ tone: 'ok' | 'danger'; text: string } | null>(null);
 
   // Seed a draft per wallet the first time its settings arrive, and re-seed
@@ -158,6 +188,83 @@ export default function WalletSettings() {
     }
   };
 
+  const openConfirm = (next: PendingManualAction) => {
+    setPendingAction(next);
+    setActionNote('');
+    setStatus(null);
+  };
+
+  const confirmManualAction = async () => {
+    const action = pendingAction();
+    if (!action) return;
+    const note = actionNote().trim() || undefined;
+    setActing(action.walletId);
+    setStatus(null);
+    try {
+      if (action.kind === 'pause') {
+        const res = await pauseWallet(action.walletId, note);
+        const flipped = res.keys_flipped.length ? res.keys_flipped.join(', ') : 'none (already paused)';
+        const ruling = res.ruling?.id ? ` · ruling ${res.ruling.id}` : '';
+        setStatus({
+          tone: 'ok',
+          text: `${action.displayName} paused — keys flipped OFF: ${flipped}${ruling}.`,
+        });
+      } else if (action.kind === 'release') {
+        const res = await releaseWallet(action.walletId, note);
+        const flipped = res.keys_flipped.length ? res.keys_flipped.join(', ') : 'none (already active)';
+        const ruling = res.ruling?.id ? ` · ruling ${res.ruling.id}` : '';
+        setStatus({
+          tone: 'ok',
+          text: `${action.displayName} released — keys flipped ON: ${flipped}${ruling}.`,
+        });
+      } else {
+        const res = await pauseOtherWallets(action.walletId, note);
+        const pausedNames = res.paused.map((w) => w.name).join(', ') || 'none';
+        const skippedNames = res.skipped.length
+          ? ` · skipped: ${res.skipped.map((w) => `${w.name} (${w.why ?? 'skipped'})`).join(', ')}`
+          : '';
+        setStatus({
+          tone: 'ok',
+          text: `Kept ${res.kept_wallet.name} running — paused others: ${pausedNames}${skippedNames}.`,
+        });
+      }
+      setPendingAction(null);
+      setActionNote('');
+      await refetch();
+    } catch (err) {
+      setStatus({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : 'Wallet manual action failed.',
+      });
+    } finally {
+      setActing(null);
+    }
+  };
+
+  const runReleaseOthers = async () => {
+    setActing('release-others');
+    setStatus(null);
+    try {
+      const res = await releaseOtherWallets();
+      const releasedNames = res.released.map((w) => w.name).join(', ') || 'none';
+      const skippedNames = res.skipped.length
+        ? ` · kept stopped: ${res.skipped.map((w) => w.name).join(', ')}`
+        : '';
+      setStatus({
+        tone: 'ok',
+        text: `Released pause-others stops: ${releasedNames}${skippedNames}.`,
+      });
+      await refetch();
+    } catch (err) {
+      setStatus({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : 'Could not release paused-other wallets.',
+      });
+    } finally {
+      setActing(null);
+    }
+  };
+
   return (
     <>
       <Title>Wallet settings · Manifest</Title>
@@ -200,6 +307,42 @@ export default function WalletSettings() {
             </Show>
 
             <Show
+              when={data().entries.some(
+                (e) =>
+                  e.state?.state === 'paused_by_owner' || e.state?.state === 'parked_by_governor',
+              )}
+            >
+              <div class="wc-override-banner" role="region" aria-label="Active wallet stops">
+                <div class="wc-override-banner__text">
+                  <strong>Active wallet stops:</strong>{' '}
+                  {data()
+                    .entries.filter(
+                      (e) =>
+                        e.state?.state === 'paused_by_owner' ||
+                        e.state?.state === 'parked_by_governor',
+                    )
+                    .map(
+                      (e) =>
+                        `${e.wallet.name} (${
+                          e.state?.state === 'paused_by_owner' ? 'paused by you' : 'parked by governor'
+                        })`,
+                    )
+                    .join(' · ')}
+                </div>
+                <Show when={data().entries.some((e) => e.state?.state === 'paused_by_owner')}>
+                  <button
+                    type="button"
+                    class="pq-btn"
+                    disabled={acting() !== null}
+                    onClick={() => void runReleaseOthers()}
+                  >
+                    {acting() === 'release-others' ? 'Releasing…' : 'Release pause-others'}
+                  </button>
+                </Show>
+              </div>
+            </Show>
+
+            <Show
               when={data().entries.length > 0}
               fallback={
                 <div class="wc-state" role="status">
@@ -222,6 +365,128 @@ export default function WalletSettings() {
                         {displayName()}{' '}
                         <span class="sub">daily line · reserve · rules · key bindings</span>
                       </div>
+
+                      <div
+                        class="wc-manual-bar"
+                        role="region"
+                        aria-label={`Manual controls for ${displayName()}`}
+                      >
+                        <div class="wc-manual-bar__status">
+                          <Pill tone={runtimePill(entry.state).tone}>
+                            {runtimePill(entry.state).label}
+                          </Pill>
+                          <Show when={entry.state?.last_intent}>
+                            {(intent) => (
+                              <span class="wc-note">
+                                last intent: {intent().action} ({intent().at})
+                              </span>
+                            )}
+                          </Show>
+                        </div>
+                        <div class="wc-manual-bar__actions">
+                          <Show
+                            when={entry.state?.state === 'paused_by_owner'}
+                            fallback={
+                              <button
+                                type="button"
+                                class="pq-btn wc-btn--danger"
+                                disabled={acting() !== null}
+                                onClick={() =>
+                                  openConfirm({
+                                    kind: 'pause',
+                                    walletId: entry.wallet.id,
+                                    displayName: displayName(),
+                                  })
+                                }
+                              >
+                                Pause wallet
+                              </button>
+                            }
+                          >
+                            <button
+                              type="button"
+                              class="pq-btn pq-btn--primary"
+                              disabled={acting() !== null}
+                              onClick={() =>
+                                openConfirm({
+                                  kind: 'release',
+                                  walletId: entry.wallet.id,
+                                  displayName: displayName(),
+                                })
+                              }
+                            >
+                              Release wallet
+                            </button>
+                          </Show>
+                          <button
+                            type="button"
+                            class="pq-btn"
+                            disabled={acting() !== null}
+                            onClick={() =>
+                              openConfirm({
+                                kind: 'pause-others',
+                                walletId: entry.wallet.id,
+                                displayName: displayName(),
+                              })
+                            }
+                          >
+                            Pause other wallets
+                          </button>
+                        </div>
+                      </div>
+
+                      <Show when={pendingAction()?.walletId === entry.wallet.id}>
+                        {(() => {
+                          const act = pendingAction()!;
+                          const explanation =
+                            act.kind === 'pause'
+                              ? 'Flips governed keys OFF immediately ([park-reason=manual]). Custom-tier fallback takes over; an owner-paused wallet is never auto-released until you click Release.'
+                              : act.kind === 'release'
+                                ? 'Turns governed keys back ON and writes a resume intent. Governor budget and 5-hour caps still enforce from the next tick.'
+                                : `Pauses every other active wallet while keeping ${act.displayName} running. Wallets with an armed drain switch are skipped.`;
+                          const confirmLabel =
+                            act.kind === 'pause'
+                              ? 'Confirm pause'
+                              : act.kind === 'release'
+                                ? 'Confirm release'
+                                : 'Confirm pause others';
+                          return (
+                            <div class="wc-confirm-box" role="alertdialog" aria-label={confirmLabel}>
+                              <p class="wc-confirm-box__text">{explanation}</p>
+                              <div class="wc-confirm-box__row">
+                                <input
+                                  type="text"
+                                  class="wc-input"
+                                  placeholder="Optional reason / note (logged to audit)"
+                                  aria-label="Manual action note"
+                                  value={actionNote()}
+                                  onInput={(e) => setActionNote(e.currentTarget.value)}
+                                />
+                                <button
+                                  type="button"
+                                  class={
+                                    act.kind === 'release'
+                                      ? 'pq-btn pq-btn--primary'
+                                      : 'pq-btn wc-btn--danger'
+                                  }
+                                  disabled={acting() !== null}
+                                  onClick={() => void confirmManualAction()}
+                                >
+                                  {acting() === entry.wallet.id ? 'Applying…' : confirmLabel}
+                                </button>
+                                <button
+                                  type="button"
+                                  class="pq-btn"
+                                  disabled={acting() !== null}
+                                  onClick={() => setPendingAction(null)}
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })()}
+                      </Show>
 
                       <div class="wc-budget-line__grid">
                         <div>

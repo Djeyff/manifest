@@ -493,6 +493,40 @@ describe('public quota RET-1008-A (ALIBABA card + day trio, readings only)', () 
     expect(byName.ALIBABA.reserve_unlockable).toBeNull();
   });
 
+  it('RET-1119-B: prefers v42_provider_truth.reserve_unlocked_pct (0.0) over spendable - room headroom', async () => {
+    writeGovernorFile({
+      zaiMaxDecision: {
+        // Exact D-2026-12-09-03 pod shape: top-level reserve_unlocked_pct absent,
+        // marathon lifts v42_spendable_today_pct (18.73) above v42_room_pct (9.13),
+        // while v42_provider_truth.reserve_unlocked_pct is explicitly 0.0.
+        reserve_pct: null,
+        v42_spendable_today_pct: 18.73,
+        v42_room_pct: 9.13,
+        v42_provider_truth: { reserve_unlocked_pct: 0.0, room_pct: 9.13 },
+      },
+    });
+    const feed = await freshFeed();
+    const main = feed.wallets_v2.find((c) => c.name === 'MAIN')!;
+    // Must NOT show 9.6 (18.73 - 9.13 window headroom) under reserve_today_pct.
+    expect(main.reserve_today_pct).toBe(0);
+    expect(main.reserve_unlockable).toBe(0);
+  });
+
+  it('RET-1119-B: marathon mode without explicit reserve_unlocked_pct does not mislabel spendable - room as reserve', async () => {
+    writeGovernorFile({
+      zaiMaxDecision: {
+        reserve_pct: null,
+        v42_spendable_today_pct: 18.73,
+        v42_room_pct: 9.13,
+        ration_model: 'ret1031-burn-marathon',
+      },
+    });
+    const feed = await freshFeed();
+    const main = feed.wallets_v2.find((c) => c.name === 'MAIN')!;
+    expect(main.reserve_today_pct).toBe(0);
+    expect(main.reserve_unlockable).toBe(0);
+  });
+
   it('stale provider reading => MAIN card is a reading loss too: NULL numbers, never last-known as live', async () => {
     const repos = makeRepos();
     const service = makeService(

@@ -26,9 +26,14 @@ vi.mock('../../src/services/api/wallet-console', async () => {
 
 const mockFetchWallets = vi.fn();
 const mockFetchWalletSettings = vi.fn();
+const mockFetchWalletState = vi.fn();
 const mockFetchWalletAudit = vi.fn();
 const mockFetchProviderKeys = vi.fn();
 const mockUpdateWalletSettings = vi.fn();
+const mockPauseWallet = vi.fn();
+const mockReleaseWallet = vi.fn();
+const mockPauseOtherWallets = vi.fn();
+const mockReleaseOtherWallets = vi.fn();
 
 vi.mock('../../src/services/api/wallet-settings', async () => {
   const actual = await vi.importActual<typeof import('../../src/services/api/wallet-settings')>(
@@ -38,9 +43,14 @@ vi.mock('../../src/services/api/wallet-settings', async () => {
     ...actual,
     fetchWallets: (...args: unknown[]) => mockFetchWallets(...args),
     fetchWalletSettings: (...args: unknown[]) => mockFetchWalletSettings(...args),
+    fetchWalletState: (...args: unknown[]) => mockFetchWalletState(...args),
     fetchWalletAudit: (...args: unknown[]) => mockFetchWalletAudit(...args),
     fetchProviderKeys: (...args: unknown[]) => mockFetchProviderKeys(...args),
     updateWalletSettings: (...args: unknown[]) => mockUpdateWalletSettings(...args),
+    pauseWallet: (...args: unknown[]) => mockPauseWallet(...args),
+    releaseWallet: (...args: unknown[]) => mockReleaseWallet(...args),
+    pauseOtherWallets: (...args: unknown[]) => mockPauseOtherWallets(...args),
+    releaseOtherWallets: (...args: unknown[]) => mockReleaseOtherWallets(...args),
   };
 });
 
@@ -225,9 +235,14 @@ beforeEach(() => {
   mockAskCrew.mockReset();
   mockFetchWallets.mockReset();
   mockFetchWalletSettings.mockReset();
+  mockFetchWalletState.mockReset();
   mockFetchWalletAudit.mockReset();
   mockFetchProviderKeys.mockReset();
   mockUpdateWalletSettings.mockReset();
+  mockPauseWallet.mockReset();
+  mockReleaseWallet.mockReset();
+  mockPauseOtherWallets.mockReset();
+  mockReleaseOtherWallets.mockReset();
 
   mockGetWalletConsoleAccess.mockResolvedValue({ owner: true, available: true });
   mockGetLoadBalancer.mockResolvedValue(balancerResponse);
@@ -236,6 +251,17 @@ beforeEach(() => {
 
   mockFetchWallets.mockResolvedValue(walletList);
   mockFetchWalletSettings.mockResolvedValue(walletSettings);
+  mockFetchWalletState.mockResolvedValue({
+    wallet_id: 'w-main',
+    name: 'MAIN',
+    state: 'running',
+    daily_left_pct: 10.2,
+    weekly_left_pct: 68.5,
+    read_at: '2026-12-11T02:00:00.000Z',
+    numbers_stale: false,
+    last_intent: null,
+    keys_active: true,
+  });
   mockFetchWalletAudit.mockResolvedValue([
     {
       id: 'audit-1',
@@ -280,6 +306,123 @@ describe('WalletSettings', () => {
     await waitFor(() => expect(container.querySelector('#binding-w-main-RCR')).not.toBeNull());
     const select = container.querySelector('#binding-w-main-RCR') as HTMLSelectElement;
     expect(select.value).toBe('tp-1');
+  });
+
+  it('pauses a running wallet via confirm dialog and shows flipped keys + ruling', async () => {
+    mockPauseWallet.mockResolvedValue({
+      action: 'pause',
+      wallet_id: 'w-main',
+      name: 'MAIN',
+      changed: true,
+      accounts: ['zai-max'],
+      keys: [{ label: 'RCR', is_active: false }],
+      keys_flipped: ['RCR'],
+      intent_written: true,
+      audit_id: 'audit-p1',
+      ruling: { id: 'D-2026-12-04-33', minted_at: '2026-12-11T02:30:00Z', persisted: true },
+      state: {
+        wallet_id: 'w-main',
+        name: 'MAIN',
+        state: 'paused_by_owner',
+        daily_left_pct: 10.2,
+        weekly_left_pct: 68.5,
+        read_at: '2026-12-11T02:30:00Z',
+        numbers_stale: false,
+        last_intent: { action: 'pause', actor: 'owner', at: '2026-12-11T02:30:00Z' },
+        keys_active: false,
+      },
+    });
+    const { container } = render(() => <WalletSettings />);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Pause wallet' })).toBeDefined());
+    fireEvent.click(screen.getByRole('button', { name: 'Pause wallet' }));
+    const noteInput = screen.getByLabelText('Manual action note') as HTMLInputElement;
+    fireEvent.input(noteInput, { target: { value: 'testing fallback' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm pause' }));
+    await waitFor(() => expect(mockPauseWallet).toHaveBeenCalledWith('w-main', 'testing fallback'));
+    await waitFor(() =>
+      expect(container.textContent).toContain('keys flipped OFF: RCR · ruling D-2026-12-04-33'),
+    );
+  });
+
+  it('shows Release wallet + active stops banner when wallet is paused by owner', async () => {
+    mockFetchWalletState.mockResolvedValue({
+      wallet_id: 'w-main',
+      name: 'MAIN',
+      state: 'paused_by_owner',
+      daily_left_pct: 10.2,
+      weekly_left_pct: 68.5,
+      read_at: '2026-12-11T02:30:00Z',
+      numbers_stale: false,
+      last_intent: { action: 'pause', actor: 'owner', at: '2026-12-11T02:30:00Z' },
+      keys_active: false,
+    });
+    mockReleaseWallet.mockResolvedValue({
+      action: 'release',
+      wallet_id: 'w-main',
+      name: 'MAIN',
+      changed: true,
+      accounts: ['zai-max'],
+      keys: [{ label: 'RCR', is_active: true }],
+      keys_flipped: ['RCR'],
+      intent_written: true,
+      audit_id: 'audit-r1',
+      ruling: { id: 'D-2026-12-04-33', minted_at: '2026-12-11T02:31:00Z', persisted: true },
+      state: {
+        wallet_id: 'w-main',
+        name: 'MAIN',
+        state: 'running',
+        daily_left_pct: 10.2,
+        weekly_left_pct: 68.5,
+        read_at: '2026-12-11T02:31:00Z',
+        numbers_stale: false,
+        last_intent: { action: 'resume', actor: 'owner', at: '2026-12-11T02:31:00Z' },
+        keys_active: true,
+      },
+    });
+    const { container } = render(() => <WalletSettings />);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Release wallet' })).toBeDefined(),
+    );
+    expect(container.textContent).toContain('Active wallet stops:');
+    expect(container.textContent).toContain('Paused by you (manual hold)');
+    fireEvent.click(screen.getByRole('button', { name: 'Release wallet' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm release' }));
+    await waitFor(() => expect(mockReleaseWallet).toHaveBeenCalledWith('w-main', undefined));
+    await waitFor(() => expect(container.textContent).toContain('keys flipped ON: RCR'));
+  });
+
+  it('runs pause-others and surfaces skipped wallets verbatim', async () => {
+    mockPauseOtherWallets.mockResolvedValue({
+      action: 'pause-others',
+      kept_wallet: { id: 'w-main', name: 'MAIN' },
+      ruled_by: 'D-2026-12-04-36',
+      paused: [{ wallet_id: 'w-mm', name: 'MM', state: {} }],
+      skipped: [{ wallet_id: 'w-ali', name: 'ALIBABA', state: {}, why: 'drain switch armed' }],
+      state: {},
+    });
+    const { container } = render(() => <WalletSettings />);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Pause other wallets' })).toBeDefined(),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Pause other wallets' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm pause others' }));
+    await waitFor(() => expect(mockPauseOtherWallets).toHaveBeenCalledWith('w-main', undefined));
+    await waitFor(() =>
+      expect(container.textContent).toContain(
+        'Kept MAIN running — paused others: MM · skipped: ALIBABA (drain switch armed)',
+      ),
+    );
+  });
+
+  it('surfaces server refusal (e.g. 409 drain active) verbatim on manual pause failure', async () => {
+    mockPauseWallet.mockRejectedValue(new Error('Drain switch is armed on zai-max'));
+    const { container } = render(() => <WalletSettings />);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Pause wallet' })).toBeDefined());
+    fireEvent.click(screen.getByRole('button', { name: 'Pause wallet' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm pause' }));
+    await waitFor(() =>
+      expect(container.textContent).toContain('Drain switch is armed on zai-max'),
+    );
   });
 
   it('writes the rules to the settings store and shows the server audit + ruling', async () => {

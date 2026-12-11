@@ -1179,3 +1179,70 @@
 .wc-chip--gemini .wc-chip__dot {
   background: hsl(var(--chart-5));
 }
+
+/* ── RET-1012-G4b — Owner manual pause / release controls ───────────────── */
+.wc-override-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-sm);
+  flex-wrap: wrap;
+  padding: var(--gap-sm) var(--gap-md);
+  margin-bottom: var(--gap-md);
+  border: 1px solid hsl(var(--warning));
+  border-radius: var(--radius);
+  background: hsl(var(--warning) / 0.1);
+  font-size: var(--font-size-xs);
+}
+
+.wc-manual-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-sm);
+  flex-wrap: wrap;
+  padding: var(--gap-sm) var(--gap-md);
+  margin-bottom: var(--gap-md);
+  border: 1px solid hsl(var(--border));
+  border-radius: var(--radius);
+  background: hsl(var(--muted) / 0.45);
+}
+
+.wc-manual-bar__status,
+.wc-manual-bar__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-sm);
+  flex-wrap: wrap;
+}
+
+.wc-btn--danger {
+  border-color: hsl(var(--destructive));
+  color: hsl(var(--destructive));
+}
+
+.wc-confirm-box {
+  padding: var(--gap-sm) var(--gap-md);
+  margin-bottom: var(--gap-md);
+  border: 1px solid hsl(var(--destructive) / 0.45);
+  border-radius: var(--radius);
+  background: hsl(var(--destructive) / 0.06);
+}
+
+.wc-confirm-box__text {
+  margin: 0 0 var(--gap-sm);
+  font-size: var(--font-size-xs);
+  color: hsl(var(--foreground));
+}
+
+.wc-confirm-box__row {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-sm);
+  flex-wrap: wrap;
+}
+
+.wc-confirm-box__row .wc-input {
+  flex: 1;
+  min-width: 180px;
+}
