@@ -34,6 +34,9 @@ const mockPauseWallet = vi.fn();
 const mockReleaseWallet = vi.fn();
 const mockPauseOtherWallets = vi.fn();
 const mockReleaseOtherWallets = vi.fn();
+const mockFetchWalletOverrides = vi.fn();
+const mockSetWalletOverride = vi.fn();
+const mockUndoWalletOverride = vi.fn();
 
 vi.mock('../../src/services/api/wallet-settings', async () => {
   const actual = await vi.importActual<typeof import('../../src/services/api/wallet-settings')>(
@@ -51,6 +54,9 @@ vi.mock('../../src/services/api/wallet-settings', async () => {
     releaseWallet: (...args: unknown[]) => mockReleaseWallet(...args),
     pauseOtherWallets: (...args: unknown[]) => mockPauseOtherWallets(...args),
     releaseOtherWallets: (...args: unknown[]) => mockReleaseOtherWallets(...args),
+    fetchWalletOverrides: (...args: unknown[]) => mockFetchWalletOverrides(...args),
+    setWalletOverride: (...args: unknown[]) => mockSetWalletOverride(...args),
+    undoWalletOverride: (...args: unknown[]) => mockUndoWalletOverride(...args),
   };
 });
 
@@ -243,11 +249,73 @@ beforeEach(() => {
   mockReleaseWallet.mockReset();
   mockPauseOtherWallets.mockReset();
   mockReleaseOtherWallets.mockReset();
+  mockFetchWalletOverrides.mockReset();
+  mockSetWalletOverride.mockReset();
+  mockUndoWalletOverride.mockReset();
 
   mockGetWalletConsoleAccess.mockResolvedValue({ owner: true, available: true });
   mockGetLoadBalancer.mockResolvedValue(balancerResponse);
   mockGetDailyProgress.mockResolvedValue(progressResponse);
   mockAskCrew.mockResolvedValue({ ok: true, card_ref: 'needs-you #1' });
+
+  mockFetchWalletOverrides.mockResolvedValue({
+    wallets: [
+      {
+        wallet_id: 'w-main',
+        wallet_name: 'MAIN',
+        switches: {
+          exempt_curfew: {
+            wallet_id: 'w-main',
+            wallet_name: 'MAIN',
+            switch_key: 'exempt_curfew',
+            enabled: false,
+            raw_enabled: false,
+            expired: false,
+            expiry_mode: 'manual',
+            expires_at: null,
+            reason: '',
+            updated_at: null,
+            updated_by_user_id: null,
+            ruling_id: null,
+            last_audit_id: null,
+          },
+          exempt_daily_quota: {
+            wallet_id: 'w-main',
+            wallet_name: 'MAIN',
+            switch_key: 'exempt_daily_quota',
+            enabled: false,
+            raw_enabled: false,
+            expired: false,
+            expiry_mode: 'manual',
+            expires_at: null,
+            reason: '',
+            updated_at: null,
+            updated_by_user_id: null,
+            ruling_id: null,
+            last_audit_id: null,
+          },
+          ignore_5h_pace: {
+            wallet_id: 'w-main',
+            wallet_name: 'MAIN',
+            switch_key: 'ignore_5h_pace',
+            enabled: false,
+            raw_enabled: false,
+            expired: false,
+            expiry_mode: 'manual',
+            expires_at: null,
+            reason: '',
+            updated_at: null,
+            updated_by_user_id: null,
+            ruling_id: null,
+            last_audit_id: null,
+          },
+        },
+      },
+    ],
+    active: [],
+    active_count: 0,
+    published_at: '2026-12-11T03:00:00.000Z',
+  });
 
   mockFetchWallets.mockResolvedValue(walletList);
   mockFetchWalletSettings.mockResolvedValue(walletSettings);
@@ -461,6 +529,173 @@ describe('WalletSettings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save & mint ruling' }));
     await waitFor(() =>
       expect(container.textContent).toContain('reserve_pct must be between 0 and 100'),
+    );
+  });
+
+  it('toggles a cockpit override switch with expiry, confirm step, and 1-click Undo (RET-1074)', async () => {
+    mockSetWalletOverride.mockResolvedValue({
+      override: {
+        wallet_id: 'w-main',
+        wallet_name: 'MAIN',
+        switch_key: 'exempt_curfew',
+        enabled: true,
+        raw_enabled: true,
+        expired: false,
+        expiry_mode: 'next_curfew',
+        expires_at: '2026-12-11T04:30:00.000Z',
+        reason: 'Overnight drain',
+        updated_at: '2026-12-11T03:00:00.000Z',
+        updated_by_user_id: 'u-1',
+        ruling_id: 'D-2026-12-11-01',
+        last_audit_id: 'audit-ovr-1',
+      },
+      previous: { enabled: false, expiry_mode: 'manual', expires_at: null, reason: '' },
+      changed: true,
+      audit_id: 'audit-ovr-1',
+      undo_token: 'audit-ovr-1',
+      ruling: { id: 'D-2026-12-11-01', minted_at: '2026-12-11T03:00:00.000Z', persisted: true },
+    });
+    mockUndoWalletOverride.mockResolvedValue({
+      reverted: true,
+      already_reverted: false,
+      reverted_audit_id: 'audit-ovr-1',
+      override: {
+        wallet_id: 'w-main',
+        wallet_name: 'MAIN',
+        switch_key: 'exempt_curfew',
+        enabled: false,
+        raw_enabled: false,
+        expired: false,
+        expiry_mode: 'manual',
+        expires_at: null,
+        reason: '',
+        updated_at: '2026-12-11T03:01:00.000Z',
+        updated_by_user_id: 'u-1',
+        ruling_id: 'D-2026-12-11-02',
+        last_audit_id: null,
+      },
+      audit_id: 'audit-undo-1',
+      ruling: { id: 'D-2026-12-11-02', minted_at: '2026-12-11T03:01:00.000Z', persisted: true },
+    });
+
+    const { container } = render(() => <WalletSettings />);
+    await waitFor(() =>
+      expect(container.querySelector('#expiry-w-main-exempt_curfew')).not.toBeNull(),
+    );
+
+    const select = container.querySelector('#expiry-w-main-exempt_curfew') as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: 'next_curfew' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Turn on Exempt from curfew' }));
+
+    await waitFor(() => expect(screen.getByRole('alertdialog')).toBeDefined());
+    fireEvent.input(screen.getByLabelText('Manual action note'), {
+      target: { value: 'Overnight drain' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm enable' }));
+
+    await waitFor(() =>
+      expect(mockSetWalletOverride).toHaveBeenCalledWith('w-main', 'exempt_curfew', {
+        enabled: true,
+        expiry_mode: 'next_curfew',
+        expires_at: null,
+        reason: 'Overnight drain',
+      }),
+    );
+
+    const undoBtn = await waitFor(() => {
+      const btn = screen.getByRole('button', { name: 'Undo' }) as HTMLButtonElement;
+      expect(btn.disabled).toBe(false);
+      return btn;
+    });
+    fireEvent.click(undoBtn);
+    await waitFor(() => expect(mockUndoWalletOverride).toHaveBeenCalledWith('audit-ovr-1'));
+  });
+
+  it('shows extra caution warning on Ignore 5-hour pace and renders Active-Overrides Banner', async () => {
+    mockFetchWalletOverrides.mockResolvedValue({
+      wallets: [
+        {
+          wallet_id: 'w-main',
+          wallet_name: 'MAIN',
+          switches: {
+            exempt_curfew: {
+              wallet_id: 'w-main',
+              wallet_name: 'MAIN',
+              switch_key: 'exempt_curfew',
+              enabled: true,
+              raw_enabled: true,
+              expired: false,
+              expiry_mode: 'manual',
+              expires_at: null,
+              reason: '',
+              updated_at: '2026-12-11T03:00:00.000Z',
+              updated_by_user_id: 'u-1',
+              ruling_id: 'D-2026-12-11-01',
+              last_audit_id: 'audit-banner-1',
+            },
+            exempt_daily_quota: {
+              wallet_id: 'w-main',
+              wallet_name: 'MAIN',
+              switch_key: 'exempt_daily_quota',
+              enabled: false,
+              raw_enabled: false,
+              expired: false,
+              expiry_mode: 'manual',
+              expires_at: null,
+              reason: '',
+              updated_at: null,
+              updated_by_user_id: null,
+              ruling_id: null,
+              last_audit_id: null,
+            },
+            ignore_5h_pace: {
+              wallet_id: 'w-main',
+              wallet_name: 'MAIN',
+              switch_key: 'ignore_5h_pace',
+              enabled: false,
+              raw_enabled: false,
+              expired: false,
+              expiry_mode: 'manual',
+              expires_at: null,
+              reason: '',
+              updated_at: null,
+              updated_by_user_id: null,
+              ruling_id: null,
+              last_audit_id: null,
+            },
+          },
+        },
+      ],
+      active: [
+        {
+          wallet_id: 'w-main',
+          wallet_name: 'MAIN',
+          switch_key: 'exempt_curfew',
+          enabled: true,
+          raw_enabled: true,
+          expired: false,
+          expiry_mode: 'manual',
+          expires_at: null,
+          reason: '',
+          updated_at: '2026-12-11T03:00:00.000Z',
+          updated_by_user_id: 'u-1',
+          ruling_id: 'D-2026-12-11-01',
+          last_audit_id: 'audit-banner-1',
+        },
+      ],
+      active_count: 1,
+      published_at: '2026-12-11T03:00:00.000Z',
+    });
+
+    const { container } = render(() => <WalletSettings />);
+    await waitFor(() => expect(container.textContent).toContain('Active overrides (1):'));
+    expect(container.textContent).toContain('MAIN · Exempt from curfew (until turned off)');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Turn on Ignore 5-hour pace' }));
+    await waitFor(() =>
+      expect(screen.getByRole('alertdialog').textContent).toContain(
+        'Caution: ignoring 5-hour pace',
+      ),
     );
   });
 });

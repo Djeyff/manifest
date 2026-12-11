@@ -7,6 +7,15 @@ import {
   type PublicQuotaFeed,
   type PublicQuotaWalletV2,
 } from '../services/api/public-quota';
+import {
+  fetchWalletOverrides,
+  formatOverrideExpiry,
+  overrideSwitchLabel,
+  setWalletOverride,
+  undoWalletOverride,
+  type WalletOverrideView,
+  type WalletOverridesListResult,
+} from '../services/api/wallet-settings';
 
 /**
  * Public quota page (ret500-nodupe) — the always-served wallet CARDS.
@@ -80,13 +89,44 @@ function axisMax(used: number | null, allowed: number | null): number {
 
 export default function Quota() {
   const [feed, setFeed] = createSignal<PublicQuotaFeed | null>(null);
+  const [overrides, setOverrides] = createSignal<WalletOverridesListResult | null>(null);
+  const [undoingKey, setUndoingKey] = createSignal<string | null>(null);
   const [error, setError] = createSignal<string | null>(null);
   const [refreshing, setRefreshing] = createSignal(false);
+
+  const loadOverrides = async () => {
+    // Owner-only endpoint: silently resolves to null for public / unauthenticated viewers.
+    try {
+      setOverrides(await fetchWalletOverrides());
+    } catch {
+      setOverrides(null);
+    }
+  };
+
+  const clearOverrideFromBanner = async (item: WalletOverrideView) => {
+    const key = `${item.wallet_id}:${item.switch_key}`;
+    setUndoingKey(key);
+    try {
+      if (item.last_audit_id) {
+        await undoWalletOverride(item.last_audit_id);
+      } else {
+        await setWalletOverride(item.wallet_id, item.switch_key, {
+          enabled: false,
+          reason: 'Cleared from /quota active-overrides banner',
+        });
+      }
+      await loadOverrides();
+    } catch {
+      // Keep banner state if request failed; owner can retry in Settings.
+    } finally {
+      setUndoingKey(null);
+    }
+  };
 
   const load = async (manual = false) => {
     if (manual) setRefreshing(true);
     try {
-      const data = await getPublicQuota();
+      const [data] = await Promise.all([getPublicQuota(), loadOverrides()]);
       setFeed(data);
       setError(null);
     } catch (err) {
@@ -256,6 +296,44 @@ export default function Quota() {
       </div>
 
       <main class="pq-page" aria-label="Quota status">
+        <Show when={(overrides()?.active_count ?? 0) > 0}>
+          <div class="wc-override-banner" role="region" aria-label="Active cockpit overrides">
+            <div class="wc-override-banner__text">
+              <strong>Active overrides ({overrides()!.active_count}):</strong>
+              <div class="wc-override-banner__items">
+                <For each={overrides()!.active}>
+                  {(item) => {
+                    const key = `${item.wallet_id}:${item.switch_key}`;
+                    return (
+                      <span class="wc-override-chip">
+                        <span>
+                          {item.wallet_name} · {overrideSwitchLabel(item.switch_key)} (
+                          {formatOverrideExpiry(item.expiry_mode, item.expires_at)})
+                        </span>
+                        <button
+                          type="button"
+                          class="pq-btn"
+                          disabled={undoingKey() !== null}
+                          onClick={() => void clearOverrideFromBanner(item)}
+                        >
+                          {undoingKey() === key
+                            ? 'Clearing…'
+                            : item.last_audit_id
+                              ? 'Undo'
+                              : 'Turn off'}
+                        </button>
+                      </span>
+                    );
+                  }}
+                </For>
+              </div>
+            </div>
+            <a class="pq-btn" href="/wallets/settings">
+              Manage overrides
+            </a>
+          </div>
+        </Show>
+
         <Show when={error()}>
           <Callout tone="danger">
             The quota feed could not be read ({error()}). The page keeps the last known values — the

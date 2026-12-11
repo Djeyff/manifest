@@ -16,6 +16,7 @@ import {
 import { PublicQuotaService } from './public-quota.service';
 import { QuotaBoardService } from './quota-board.service';
 import { BudgetDailyService } from './budget-daily.service';
+import { WalletOverridesService } from './wallet-overrides.service';
 import { WalletController } from '../wallets/wallet.controller';
 import { WalletService } from '../wallets/wallet.service';
 
@@ -140,6 +141,67 @@ describe('WalletConsoleController (RET-720)', () => {
       wallets: [],
     })),
   };
+  const overridesService = {
+    listOverrides: jest.fn(async () => ({
+      wallets: [],
+      active: [],
+      active_count: 0,
+      published_at: '2026-12-11T03:00:00.000Z',
+    })),
+    setOverride: jest.fn(
+      async (
+        _tenantId: string,
+        _userId: string | null,
+        walletId: string,
+        switchKey: string,
+        body: Record<string, unknown>,
+      ) => ({
+        override: {
+          wallet_id: walletId,
+          wallet_name: 'MAIN',
+          switch_key: switchKey,
+          enabled: Boolean(body.enabled),
+          raw_enabled: Boolean(body.enabled),
+          expired: false,
+          expiry_mode: body.expiry_mode ?? 'manual',
+          expires_at: null,
+          reason: typeof body.reason === 'string' ? body.reason : '',
+          updated_at: '2026-12-11T03:00:00.000Z',
+          updated_by_user_id: 'user-1',
+          ruling_id: 'D-2026-12-11-01',
+          last_audit_id: 'audit-ovr-1',
+        },
+        previous: { enabled: false, expiry_mode: 'manual', expires_at: null, reason: '' },
+        changed: true,
+        audit_id: 'audit-ovr-1',
+        undo_token: 'audit-ovr-1',
+        ruling: { id: 'D-2026-12-11-01', minted_at: '2026-12-11T03:00:00.000Z', persisted: true },
+      }),
+    ),
+    undoOverride: jest.fn(async (_tenantId: string, _userId: string | null, auditId: string) => ({
+      reverted: true,
+      already_reverted: false,
+      reverted_audit_id: auditId,
+      override: {
+        wallet_id: 'wallet-1',
+        wallet_name: 'MAIN',
+        switch_key: 'exempt_curfew',
+        enabled: false,
+        raw_enabled: false,
+        expired: false,
+        expiry_mode: 'manual',
+        expires_at: null,
+        reason: '',
+        updated_at: '2026-12-11T03:01:00.000Z',
+        updated_by_user_id: 'user-1',
+        ruling_id: 'D-2026-12-11-02',
+        last_audit_id: null,
+      },
+      audit_id: 'audit-undo-1',
+      ruling: { id: 'D-2026-12-11-02', minted_at: '2026-12-11T03:01:00.000Z', persisted: true },
+    })),
+  };
+
   /** Stand-in for the public quota feed; tests override feed() per case. */
   const publicQuota = {
     feed: jest.fn(async () => ({
@@ -181,6 +243,7 @@ describe('WalletConsoleController (RET-720)', () => {
         { provide: QuotaBoardService, useValue: quotaBoard },
         { provide: BudgetDailyService, useValue: budgets },
         { provide: PublicQuotaService, useValue: publicQuota },
+        { provide: WalletOverridesService, useValue: overridesService },
       ],
     }).compile();
     app = moduleRef.createNestApplication();
@@ -408,5 +471,60 @@ describe('WalletConsoleController (RET-720)', () => {
     expect(res.status).toBe(200);
     expect(res.body.state.state).toBe('parked_by_governor');
     expect(res.body.state.keys_active).toBe(false);
+  });
+
+  it('serves GET/PUT/undo cockpit override routes without :id shadowing (RET-1069)', async () => {
+    const listRes = await request(app.getHttpServer()).get('/api/v1/wallet-console/overrides');
+    expect(listRes.status).toBe(200);
+    expect(listRes.body.active_count).toBe(0);
+    expect(overridesService.listOverrides).toHaveBeenCalledWith('tenant-1', 'user-1');
+
+    const putRes = await request(app.getHttpServer())
+      .put('/api/v1/wallets/wallet-1/overrides/exempt_curfew')
+      .send({ enabled: true, expiry_mode: 'next_curfew', reason: 'Drain overnight' });
+    expect(putRes.status).toBe(200);
+    expect(putRes.body.changed).toBe(true);
+    expect(putRes.body.undo_token).toBe('audit-ovr-1');
+    expect(overridesService.setOverride).toHaveBeenCalledWith(
+      'tenant-1',
+      'user-1',
+      'wallet-1',
+      'exempt_curfew',
+      { enabled: true, expiry_mode: 'next_curfew', reason: 'Drain overnight' },
+    );
+
+    const undoRes = await request(app.getHttpServer()).post(
+      '/api/v1/wallet-console/overrides/undo/audit-ovr-1',
+    );
+    expect(undoRes.status).toBe(200);
+    expect(undoRes.body.reverted).toBe(true);
+    expect(overridesService.undoOverride).toHaveBeenCalledWith('tenant-1', 'user-1', 'audit-ovr-1');
+  });
+
+  it('returns 404 on override routes when MANIFEST_WALLET_CONSOLE_ENABLED=false', async () => {
+    const prev = process.env.MANIFEST_WALLET_CONSOLE_ENABLED;
+    process.env.MANIFEST_WALLET_CONSOLE_ENABLED = 'false';
+    try {
+      expect((await request(app.getHttpServer()).get('/api/v1/wallet-console/overrides')).status).toBe(
+        404,
+      );
+      expect(
+        (
+          await request(app.getHttpServer())
+            .put('/api/v1/wallets/wallet-1/overrides/exempt_curfew')
+            .send({ enabled: true })
+        ).status,
+      ).toBe(404);
+      expect(
+        (
+          await request(app.getHttpServer()).post(
+            '/api/v1/wallet-console/overrides/undo/audit-ovr-1',
+          )
+        ).status,
+      ).toBe(404);
+    } finally {
+      if (prev === undefined) delete process.env.MANIFEST_WALLET_CONSOLE_ENABLED;
+      else process.env.MANIFEST_WALLET_CONSOLE_ENABLED = prev;
+    }
   });
 });

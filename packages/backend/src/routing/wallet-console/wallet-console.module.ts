@@ -5,9 +5,11 @@ import { TenantProvider } from '../../entities/tenant-provider.entity';
 import { Wallet, WalletMember } from '../../entities/wallet.entity';
 import { WalletSettings, WalletSettingsAudit } from '../../entities/wallet-settings.entity';
 import { WalletOwnerIntent } from '../../entities/wallet-owner-intent.entity';
+import { WalletOverride, WalletOverrideAudit } from '../../entities/wallet-override.entity';
 import { ProxyModule } from '../proxy/proxy.module';
 import { WalletConsoleController } from './wallet-console.controller';
 import { WalletConsoleService } from './wallet-console.service';
+import { WalletOverridesService } from './wallet-overrides.service';
 import { DecisionLedgerService } from './decision-ledger.service';
 import { QuotaBoardService } from './quota-board.service';
 import { BudgetDailyService } from './budget-daily.service';
@@ -33,17 +35,20 @@ import { PublicQuotaService } from './public-quota.service';
       WalletSettings,
       WalletSettingsAudit,
       WalletOwnerIntent,
+      WalletOverride,
+      WalletOverrideAudit,
     ]),
     ProxyModule,
   ],
   controllers: [WalletConsoleController, PublicQuotaController],
   providers: [
     WalletConsoleService,
+    WalletOverridesService,
     DecisionLedgerService,
     QuotaBoardService,
     BudgetDailyService,
     PublicQuotaService,
   ],
-  exports: [WalletConsoleService],
+  exports: [WalletConsoleService, WalletOverridesService],
 })
 export class WalletConsoleModule {}

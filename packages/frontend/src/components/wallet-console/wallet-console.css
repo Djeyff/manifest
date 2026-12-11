@@ -1246,3 +1246,76 @@
   flex: 1;
   min-width: 180px;
 }
+
+/* ── RET-1074 — Cockpit Page 1 per-wallet override switches & banner ────── */
+.wc-status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-sm);
+  flex-wrap: wrap;
+}
+
+.wc-override-banner__items {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-xs);
+  margin-top: var(--gap-xs);
+}
+
+.wc-override-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-xs);
+  padding: 2px 8px;
+  border: 1px solid hsl(var(--warning) / 0.6);
+  border-radius: var(--radius);
+  background: hsl(var(--background));
+  font-size: var(--font-size-xs);
+}
+
+.wc-switches-section {
+  margin-bottom: var(--gap-md);
+}
+
+.wc-switches-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: var(--gap-sm);
+  margin-top: var(--gap-xs);
+}
+
+.wc-switch-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-xs);
+  padding: var(--gap-sm) var(--gap-md);
+  border: 1px solid hsl(var(--border));
+  border-radius: var(--radius);
+  background: hsl(var(--background));
+}
+
+.wc-switch-card--active {
+  border-color: hsl(var(--warning));
+  background: hsl(var(--warning) / 0.08);
+}
+
+.wc-switch-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-xs);
+}
+
+.wc-switch-card__title {
+  font-weight: 600;
+  font-size: var(--font-size-xs);
+}
+
+.wc-switch-card__controls {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-xs);
+  margin-top: auto;
+}
