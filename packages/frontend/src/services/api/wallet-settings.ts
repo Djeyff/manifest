@@ -99,6 +99,64 @@ export interface WalletListItem {
   member_keys: Array<{ tenant_provider_id: string; label: string; provider: string }>;
 }
 
+/** Runtime state reported by `GET /wallets/:id/state` (RET-776-B / RET-1012). */
+export type WalletRuntimeState = 'running' | 'paused_by_owner' | 'parked_by_governor';
+
+export interface WalletStateView {
+  wallet_id: string;
+  name: string;
+  state: WalletRuntimeState;
+  daily_left_pct: number | null;
+  weekly_left_pct: number | null;
+  read_at: string | null;
+  numbers_stale: boolean;
+  last_intent: { action: string; actor: string; at: string } | null;
+  keys_active: boolean;
+}
+
+/** Response from `POST /wallets/:id/pause` and `POST /wallets/:id/release` (RET-1012-G3). */
+export interface WalletManualActionResult {
+  action: 'pause' | 'release';
+  wallet_id: string;
+  name: string;
+  changed: boolean;
+  accounts: string[];
+  keys: Array<{ label: string; is_active: boolean }>;
+  keys_flipped: string[];
+  intent_written: boolean;
+  audit_id: string | null;
+  ruling: MintedRuling | null;
+  state: WalletStateView;
+}
+
+export interface WalletOthersOutcome {
+  wallet_id: string;
+  name: string;
+  state: WalletStateView;
+  keys_flipped?: string[];
+  intent_written?: boolean;
+  why?: string;
+  switches?: string[];
+}
+
+/** Response from `POST /wallet-console/pause-others` (RET-1012-G5). */
+export interface WalletPauseOthersResult {
+  action: 'pause-others';
+  kept_wallet: { id: string; name: string };
+  ruled_by: string;
+  paused: WalletOthersOutcome[];
+  skipped: WalletOthersOutcome[];
+  state: WalletStateView;
+}
+
+/** Response from `POST /wallet-console/release-others` (RET-1012-G5). */
+export interface WalletReleaseOthersResult {
+  action: 'release-others';
+  ruled_by: string;
+  released: WalletOthersOutcome[];
+  skipped: WalletOthersOutcome[];
+}
+
 /** The patch body accepted by `PUT /wallets/:id/settings`. */
 export interface UpdateWalletSettingsInput {
   drain_day_enabled?: boolean;
@@ -183,6 +241,77 @@ export async function fetchWalletAudit(
 export async function fetchProviderKeys(): Promise<ProviderKeyView[]> {
   const body = await getJson<{ keys?: ProviderKeyView[] }>('/wallet-console/keys');
   return body?.keys ?? [];
+}
+
+/** Live runtime state of one wallet (`GET /wallets/:id/state`). */
+export async function fetchWalletState(walletId: string): Promise<WalletStateView> {
+  const body = await getJson<{ state: WalletStateView }>(
+    `/wallets/${encodeURIComponent(walletId)}/state`,
+  );
+  return body.state;
+}
+
+/**
+ * Owner MANUAL PAUSE (`POST /wallets/:id/pause`, RET-1012-G3).
+ * Flips governed keys OFF right away and records a never-auto-release hold.
+ */
+export async function pauseWallet(
+  walletId: string,
+  note?: string,
+): Promise<WalletManualActionResult> {
+  return fetchMutate<WalletManualActionResult>(
+    `/wallets/${encodeURIComponent(walletId)}/pause`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(note ? { note } : {}),
+    },
+  );
+}
+
+/**
+ * Owner MANUAL RELEASE (`POST /wallets/:id/release`, RET-1012-G3).
+ * Turns governed keys back ON; governor budget and 5h caps still govern from next tick.
+ */
+export async function releaseWallet(
+  walletId: string,
+  note?: string,
+): Promise<WalletManualActionResult> {
+  return fetchMutate<WalletManualActionResult>(
+    `/wallets/${encodeURIComponent(walletId)}/release`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(note ? { note } : {}),
+    },
+  );
+}
+
+/**
+ * Pause every other governed wallet except `keptWalletId`
+ * (`POST /wallet-console/pause-others`, RET-1012-G5).
+ */
+export async function pauseOtherWallets(
+  keptWalletId: string,
+  note?: string,
+): Promise<WalletPauseOthersResult> {
+  return fetchMutate<WalletPauseOthersResult>('/wallet-console/pause-others', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ wallet: keptWalletId, ...(note ? { note } : {}) }),
+  });
+}
+
+/**
+ * Release only wallets currently held by a `pause-all-except` stop
+ * (`POST /wallet-console/release-others`, RET-1012-G5).
+ */
+export async function releaseOtherWallets(note?: string): Promise<WalletReleaseOthersResult> {
+  return fetchMutate<WalletReleaseOthersResult>('/wallet-console/release-others', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(note ? { note } : {}),
+  });
 }
 
 /**
