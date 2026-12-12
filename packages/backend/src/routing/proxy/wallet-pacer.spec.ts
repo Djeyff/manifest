@@ -96,6 +96,39 @@ describe('wallet-pacer (RET-1211)', () => {
         ]),
       ).toBeNull();
     });
+
+    it('balances across active lanes using /(runningCount + 1)', () => {
+      // Equal runway (30%/hr), but MiniMax already has 10 active lanes while Alibaba has 1
+      const winner = selectBestWallet([
+        { label: 'RCR MM', pctLeft: 60, hoursToReset: 2, runningCount: 10 },
+        { label: 'Alibaba', pctLeft: 60, hoursToReset: 2, runningCount: 1 },
+      ]);
+      expect(winner).toBe('Alibaba');
+    });
+
+    it('weights by burn deficit (sustainable - burnPctPerHour) / (runningCount + 1)', () => {
+      // MiniMax: sustainable=30%/hr, burn=25%/hr -> deficit=5, active=2 -> 5/3 = 1.67
+      // Alibaba: sustainable=15%/hr, burn=2%/hr  -> deficit=13, active=1 -> 13/2 = 6.5
+      const winner = selectBestWallet([
+        { label: 'RCR MM', pctLeft: 60, hoursToReset: 2, burnPctPerHour: 25, runningCount: 2 },
+        { label: 'Alibaba', pctLeft: 60, hoursToReset: 4, burnPctPerHour: 2, runningCount: 1 },
+      ]);
+      expect(winner).toBe('Alibaba');
+    });
+
+    it('prefers positive-deficit wallets over over-burning wallets, and falls back smoothly when all over-burn', () => {
+      const preferDeficit = selectBestWallet([
+        { label: 'RCR MM', pctLeft: 90, hoursToReset: 3, burnPctPerHour: 40, runningCount: 0 }, // deficit -10
+        { label: 'Alibaba', pctLeft: 30, hoursToReset: 3, burnPctPerHour: 5, runningCount: 2 }, // deficit +5
+      ]);
+      expect(preferDeficit).toBe('Alibaba');
+
+      const allOverBurn = selectBestWallet([
+        { label: 'RCR MM', pctLeft: 60, hoursToReset: 3, burnPctPerHour: 40, runningCount: 4 },
+        { label: 'Alibaba', pctLeft: 60, hoursToReset: 3, burnPctPerHour: 25, runningCount: 1 },
+      ]);
+      expect(allOverBurn).toBe('Alibaba');
+    });
   });
 
   describe('classifyPacerPriority', () => {

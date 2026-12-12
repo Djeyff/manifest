@@ -44,6 +44,10 @@ export interface WalletRunwayInput {
   paused?: boolean;
   /** False when the connection row is inactive. */
   isActive?: boolean;
+  /** Number of active/in-flight lanes currently running on this wallet (optional, defaults to 0). */
+  runningCount?: number;
+  /** Observed burn rate in percentage points per hour (optional, defaults to 0). */
+  burnPctPerHour?: number;
 }
 
 export interface SelectBestWalletOptions {
@@ -107,8 +111,15 @@ export function classifyWalletWatermark(
 }
 
 /**
- * Pick the healthy, non-paused wallet with the highest runway score:
- * `pctLeft / max(hoursToReset, 0.25)`.
+ * Pick the healthy, non-paused wallet with the highest deficit-weighted and
+ * `/(active + 1)` load-balanced sticky runway score:
+ *  - Sustainable rate: `sustainable = pctLeft / max(hoursToReset, 0.25)`
+ *  - Burn deficit: `deficit = sustainable - max(0, burnPctPerHour ?? 0)`
+ *  - Active-lane balancing: divide by `(max(0, runningCount ?? 0) + 1)`
+ * When at least one healthy wallet has positive burn deficit (`deficit > 0`),
+ * the highest `deficit / (active + 1)` wins. If all healthy wallets are
+ * burning at or above their sustainable rate, falls back to the highest
+ * overburn-adjusted score `(sustainable * (sustainable / burn)) / (active + 1)`.
  * Skips soft_drain, hard_park, paused/inactive, and non-finite entries.
  */
 export function selectBestWallet(
@@ -130,8 +141,10 @@ export function selectBestWallet(
       ? opts.minHoursToReset
       : DEFAULT_MIN_HOURS_TO_RESET;
 
-  let bestLabel: string | null = null;
-  let bestScore = -Infinity;
+  let bestDeficitLabel: string | null = null;
+  let bestDeficitScore = -Infinity;
+  let bestFallbackLabel: string | null = null;
+  let bestFallbackScore = -Infinity;
 
   for (const wallet of wallets) {
     if (!wallet || typeof wallet.label !== 'string' || !wallet.label.trim()) continue;
@@ -142,14 +155,40 @@ export function selectBestWallet(
     }
 
     const effectiveHours = Math.max(wallet.hoursToReset, minHours);
-    const score = wallet.pctLeft / effectiveHours;
-    if (score > bestScore) {
-      bestScore = score;
-      bestLabel = wallet.label;
+    const sustainable = wallet.pctLeft / effectiveHours;
+    const burn =
+      typeof wallet.burnPctPerHour === 'number' &&
+      Number.isFinite(wallet.burnPctPerHour) &&
+      wallet.burnPctPerHour > 0
+        ? wallet.burnPctPerHour
+        : 0;
+    const active =
+      typeof wallet.runningCount === 'number' &&
+      Number.isFinite(wallet.runningCount) &&
+      wallet.runningCount > 0
+        ? wallet.runningCount
+        : 0;
+    const divisor = active + 1;
+    const deficit = sustainable - burn;
+
+    if (deficit > 0) {
+      const deficitScore = deficit / divisor;
+      if (deficitScore > bestDeficitScore) {
+        bestDeficitScore = deficitScore;
+        bestDeficitLabel = wallet.label;
+      }
+    }
+
+    const fallbackBase =
+      burn > 0 && sustainable > 0 ? sustainable * (sustainable / burn) : Math.max(0, sustainable);
+    const fallbackScore = fallbackBase / divisor;
+    if (fallbackScore > bestFallbackScore) {
+      bestFallbackScore = fallbackScore;
+      bestFallbackLabel = wallet.label;
     }
   }
 
-  return bestLabel;
+  return bestDeficitLabel ?? bestFallbackLabel;
 }
 
 function normalized(value: string | null | undefined): string {

@@ -16,6 +16,7 @@ import {
   readOverrideRoute,
 } from '../routing-core/route-helpers';
 import { effectiveRoutesForResponseMode } from '../routing-core/response-mode-guard';
+import { preferredWalletHeaderValue, promotePreferredRouteHop } from '../proxy/wallet-budget';
 import { scoreRequest, ScorerInput, MomentumInput, scanMessages } from '../../scoring';
 import { ResolveResponse } from '../dto/resolve-response';
 import { inferProviderFromModelName } from '../../common/utils/provider-aliases';
@@ -298,33 +299,40 @@ export class ResolveService {
     // (provider, authType) so a model id shared by two connections — e.g.
     // openai api_key + openai subscription both exposing gpt-5.5 — still
     // counts as available (#2210).
+    //
+    // Cross-provider soft sticky preference (RET-1211): if the request carries
+    // `x-manifest-preferred-wallet`, promote a matching authorized fallback hop
+    // inside THIS tier's chain ahead of the default primary before checking
+    // availability. Tiers that do not include the preferred wallet in their
+    // chain remain completely untouched.
     const fallbackRoutes = readFallbackRoutes(match);
-    let primaryOverride: ModelRoute | null = overrideRoute;
-    let remainingFallbacks: ModelRoute[] | null = fallbackRoutes;
-    if (!(await this.providerKeyService.isRouteAvailable(tenantId, overrideRoute, agentId))) {
-      // An explicitly configured tier shouldn't die with its primary: promote
-      // the first available fallback instead of abandoning the whole tier.
-      this.logger.warn(
-        `Header tier "${match.name}" override ${overrideRoute.model} is unavailable ` +
-          `for agent=${agentId} — trying the tier's fallbacks`,
-      );
-      primaryOverride = null;
-      const candidates = fallbackRoutes ?? [];
-      for (let i = 0; i < candidates.length; i++) {
-        if (await this.providerKeyService.isRouteAvailable(tenantId, candidates[i], agentId)) {
-          primaryOverride = candidates[i];
-          const rest = candidates.slice(i + 1);
-          remainingFallbacks = rest.length > 0 ? rest : null;
-          break;
-        }
+    const preferredWallet = preferredWalletHeaderValue(headers);
+    const { ordered } = promotePreferredRouteHop(overrideRoute, fallbackRoutes, preferredWallet);
+
+    let primaryOverride: ModelRoute | null = null;
+    let remainingFallbacks: ModelRoute[] | null = null;
+    for (let i = 0; i < ordered.length; i++) {
+      if (await this.providerKeyService.isRouteAvailable(tenantId, ordered[i], agentId)) {
+        primaryOverride = ordered[i];
+        const rest = ordered.slice(i + 1);
+        remainingFallbacks = rest.length > 0 ? rest : null;
+        break;
       }
-      if (!primaryOverride) {
+      if (i === 0) {
+        // An explicitly configured tier shouldn't die with its primary: log once
+        // and continue trying the remaining hops in the tier's chain.
         this.logger.warn(
-          `Header tier "${match.name}" has no available route ` +
-            `for agent=${agentId}; falling through to existing routing`,
+          `Header tier "${match.name}" override ${ordered[0].model} is unavailable ` +
+            `for agent=${agentId} — trying the tier's fallbacks`,
         );
-        return null;
       }
+    }
+    if (!primaryOverride) {
+      this.logger.warn(
+        `Header tier "${match.name}" has no available route ` +
+          `for agent=${agentId}; falling through to existing routing`,
+      );
+      return null;
     }
 
     const provider =
@@ -352,7 +360,8 @@ export class ResolveService {
       confidence: 1,
       score: 0,
       reason: 'header-match',
-      tier_reasoning_effort: overrideRoute.reasoning_effort ?? null,
+      tier_reasoning_effort:
+        primaryOverride.reasoning_effort ?? overrideRoute.reasoning_effort ?? null,
       header_tier_id: match.id,
       header_tier_name: match.name,
       header_tier_color: match.badge_color,

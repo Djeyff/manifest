@@ -458,6 +458,222 @@ describe('ResolveService', () => {
       expect(result.reason).toBe('header-match');
       expect(result.route).toBeNull();
     });
+
+    it('promotes authorized fallback hop when x-manifest-preferred-wallet matches across providers (cr-backend-dev)', async () => {
+      const mmPrimary: ModelRoute = {
+        provider: 'minimax',
+        authType: 'subscription',
+        model: 'MiniMax-M3.1-Flash',
+        keyLabel: 'RCR MM',
+        reasoning_effort: 'low',
+      };
+      const aliFallback: ModelRoute = {
+        provider: 'alibaba',
+        authType: 'subscription',
+        model: 'qwen3.8-flash',
+        keyLabel: 'Alibaba',
+        reasoning_effort: 'medium',
+      };
+      const zaiFallback: ModelRoute = {
+        provider: 'zai',
+        authType: 'subscription',
+        model: 'glm-4.7',
+        keyLabel: 'RCR',
+      };
+      const tier = {
+        id: 'h-dev',
+        name: 'cr-backend-dev',
+        header_key: 'x-manifest-tier',
+        header_value: 'cr-backend-dev',
+        enabled: true,
+        badge_color: 'blue',
+        override_route: mmPrimary,
+        fallback_routes: [aliFallback, zaiFallback],
+      } as unknown as HeaderTier;
+      headerTierService.list.mockResolvedValue([tier]);
+      providerKeyService.isRouteAvailable.mockResolvedValue(true);
+
+      const result = await svc.resolve(
+        'agent-1',
+        'user-1',
+        messages,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          'x-manifest-tier': 'cr-backend-dev',
+          'x-manifest-preferred-wallet': 'alibaba',
+        },
+      );
+
+      expect(result.reason).toBe('header-match');
+      expect(result.route).toEqual({
+        provider: 'alibaba',
+        authType: 'subscription',
+        model: 'qwen3.8-flash',
+        keyLabel: 'Alibaba',
+      });
+      expect(result.fallback_routes).toEqual([mmPrimary, zaiFallback]);
+      expect(result.tier_reasoning_effort).toBe('medium');
+    });
+
+    it('falls back seamlessly to MiniMax when promoted Alibaba hop is unavailable/parked', async () => {
+      const mmPrimary: ModelRoute = {
+        provider: 'minimax',
+        authType: 'subscription',
+        model: 'MiniMax-M3.1-Flash',
+        keyLabel: 'RCR MM',
+        reasoning_effort: 'low',
+      };
+      const aliFallback: ModelRoute = {
+        provider: 'alibaba',
+        authType: 'subscription',
+        model: 'qwen3.8-flash',
+        keyLabel: 'Alibaba',
+        reasoning_effort: 'medium',
+      };
+      const tier = {
+        id: 'h-dev',
+        name: 'cr-backend-dev',
+        header_key: 'x-manifest-tier',
+        header_value: 'cr-backend-dev',
+        enabled: true,
+        badge_color: 'blue',
+        override_route: mmPrimary,
+        fallback_routes: [aliFallback],
+      } as unknown as HeaderTier;
+      headerTierService.list.mockResolvedValue([tier]);
+      providerKeyService.isRouteAvailable.mockImplementation(
+        async (_tenantId: string, r: ModelRoute) => r.provider !== 'alibaba',
+      );
+
+      const result = await svc.resolve(
+        'agent-1',
+        'user-1',
+        messages,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          'x-manifest-tier': 'cr-backend-dev',
+          'x-manifest-preferred-wallet': 'alibaba',
+        },
+      );
+
+      expect(result.reason).toBe('header-match');
+      expect(result.route).toEqual({
+        provider: 'minimax',
+        authType: 'subscription',
+        model: 'MiniMax-M3.1-Flash',
+        keyLabel: 'RCR MM',
+      });
+      expect(result.fallback_routes).toBeNull();
+      expect(result.tier_reasoning_effort).toBe('low');
+    });
+
+    it('leaves judgment tiers untouched when preferred wallet is not in the tier chain', async () => {
+      const glmPrimary: ModelRoute = {
+        provider: 'zai',
+        authType: 'subscription',
+        model: 'glm-5',
+        keyLabel: 'RCR',
+        reasoning_effort: 'high',
+      };
+      const glmFallback: ModelRoute = {
+        provider: 'zai',
+        authType: 'subscription',
+        model: 'glm-4.7',
+        keyLabel: 'RCR Backup',
+      };
+      const tier = {
+        id: 'h-arch',
+        name: 'cr-architect',
+        header_key: 'x-manifest-tier',
+        header_value: 'cr-architect',
+        enabled: true,
+        badge_color: 'purple',
+        override_route: glmPrimary,
+        fallback_routes: [glmFallback],
+      } as unknown as HeaderTier;
+      headerTierService.list.mockResolvedValue([tier]);
+      providerKeyService.isRouteAvailable.mockResolvedValue(true);
+
+      const result = await svc.resolve(
+        'agent-1',
+        'user-1',
+        messages,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          'x-manifest-tier': 'cr-architect',
+          'x-manifest-preferred-wallet': 'alibaba',
+        },
+      );
+
+      expect(result.reason).toBe('header-match');
+      expect(result.route).toEqual({
+        provider: 'zai',
+        authType: 'subscription',
+        model: 'glm-5',
+        keyLabel: 'RCR',
+      });
+      expect(result.fallback_routes).toEqual([glmFallback]);
+      expect(result.tier_reasoning_effort).toBe('high');
+    });
+
+    it('preserves primary route order when x-manifest-preferred-wallet header is omitted', async () => {
+      const mmPrimary: ModelRoute = {
+        provider: 'minimax',
+        authType: 'subscription',
+        model: 'MiniMax-M3.1-Flash',
+        keyLabel: 'RCR MM',
+      };
+      const aliFallback: ModelRoute = {
+        provider: 'alibaba',
+        authType: 'subscription',
+        model: 'qwen3.8-flash',
+        keyLabel: 'Alibaba',
+      };
+      const tier = {
+        id: 'h-dev',
+        name: 'cr-backend-dev',
+        header_key: 'x-manifest-tier',
+        header_value: 'cr-backend-dev',
+        enabled: true,
+        badge_color: 'blue',
+        override_route: mmPrimary,
+        fallback_routes: [aliFallback],
+      } as unknown as HeaderTier;
+      headerTierService.list.mockResolvedValue([tier]);
+      providerKeyService.isRouteAvailable.mockResolvedValue(true);
+
+      const result = await svc.resolve(
+        'agent-1',
+        'user-1',
+        messages,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { 'x-manifest-tier': 'cr-backend-dev' },
+      );
+
+      expect(result.reason).toBe('header-match');
+      expect(result.route).toEqual(mmPrimary);
+      expect(result.fallback_routes).toEqual([aliFallback]);
+    });
   });
 
   describe('resolveProviderForModel paths (via header tier with bare model)', () => {
