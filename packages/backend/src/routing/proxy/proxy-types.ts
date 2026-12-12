@@ -159,6 +159,8 @@ export interface ProxyRequestOptions {
   agentName?: string;
   signal?: AbortSignal;
   specificityOverride?: string;
+  /** Soft sticky wallet preference (`x-manifest-preferred-wallet`). */
+  preferredWallet?: string;
   callerAttribution?: CallerAttribution | null;
   headers?: IncomingHttpHeaders;
   /** Allocates the next Attempt; local route failures set providerCallStarted=false. */

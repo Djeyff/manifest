@@ -310,17 +310,144 @@ export function evaluateWalletBudget(
   return { allowed: true };
 }
 
+export interface StickyWalletCandidate {
+  label: string;
+  provider?: string | null;
+  is_active?: boolean | null;
+  paused?: boolean | null;
+}
+
+/**
+ * Soft sticky wallet preference (RET-1211): promote a matching active,
+ * unpaused candidate to the front of candidate order so in-flight sessions
+ * keep KV prompt-cache affinity. Matches `label` first (exact,
+ * case-insensitive, trimmed), or `provider` if label doesn't match.
+ * Returns `keys` unchanged when no active match exists.
+ */
+export function promotePreferredWallet<K extends StickyWalletCandidate>(
+  keys: K[],
+  preferredWallet?: string | null,
+): K[] {
+  if (!preferredWallet) return keys;
+  const pref = preferredWallet.trim().toLowerCase();
+  if (!pref || keys.length === 0) return keys;
+  const isEligible = (k: K): boolean => k.is_active !== false && k.paused !== true;
+  let idx = keys.findIndex((k) => isEligible(k) && k.label.trim().toLowerCase() === pref);
+  if (idx === -1) {
+    idx = keys.findIndex(
+      (k) =>
+        isEligible(k) &&
+        typeof k.provider === 'string' &&
+        k.provider.trim().toLowerCase() === pref,
+    );
+  }
+  if (idx <= 0) return keys;
+  return [keys[idx], ...keys.slice(0, idx), ...keys.slice(idx + 1)];
+}
+
+export interface RouteHopCandidate {
+  provider?: string | null;
+  model: string;
+  keyLabel?: string | null;
+}
+
+const ALIBABA_FAMILY_PROVIDERS = new Set(['alibaba', 'qwen', 'dashscope', 'alibaba-coding-plan']);
+const MINIMAX_FAMILY_PROVIDERS = new Set(['minimax', 'minimax-coding-plan']);
+const ZAI_FAMILY_PROVIDERS = new Set(['zai', 'glm']);
+const ZAI_MAX_KEY_LABELS = new Set(['rcr', 'ccr', 'main']);
+
+function normalizeToken(value: string | null | undefined): string {
+  return typeof value === 'string' ? value.trim().toLowerCase() : '';
+}
+
+function matchesWalletFamilyAlias(hop: RouteHopCandidate, pref: string): boolean {
+  const provider = normalizeToken(hop.provider);
+  const label = normalizeToken(hop.keyLabel);
+
+  if (pref === 'alibaba' || pref === 'qwen') {
+    return ALIBABA_FAMILY_PROVIDERS.has(provider) || label.includes('alibaba');
+  }
+  if (pref === 'minimax' || pref === 'mm') {
+    return (
+      MINIMAX_FAMILY_PROVIDERS.has(provider) ||
+      label === 'mm' ||
+      label.endsWith(' mm') ||
+      label.includes('minimax')
+    );
+  }
+  if (pref === 'zai-max' || pref === 'main') {
+    return ZAI_FAMILY_PROVIDERS.has(provider) && ZAI_MAX_KEY_LABELS.has(label);
+  }
+  if (pref === 'zai-pro' || pref === 'backup') {
+    return ZAI_FAMILY_PROVIDERS.has(provider) && label.includes('backup');
+  }
+  return false;
+}
+
+/**
+ * Cross-provider header-tier hop promotion (RET-1211): when a request asks for
+ * a soft preferred wallet (`x-manifest-preferred-wallet`), reorder ONLY the
+ * hops already authorized in `[primary, ...(fallbacks ?? [])]` so a matching
+ * fallback hop moves to index 0 and the original primary + remaining fallbacks
+ * stay right behind it in relative order. Never invents a provider or model.
+ */
+export function promotePreferredRouteHop<R extends RouteHopCandidate>(
+  primary: R,
+  fallbacks: R[] | null | undefined,
+  preferredWallet?: string | null,
+): { ordered: R[]; promoted: boolean } {
+  const chain: R[] = [primary, ...(fallbacks ?? [])];
+  const pref = normalizeToken(preferredWallet);
+  if (!pref) return { ordered: chain, promoted: false };
+
+  // Priority 1: exact keyLabel match
+  let idx = chain.findIndex((hop) => {
+    const label = normalizeToken(hop.keyLabel);
+    return label !== '' && label === pref;
+  });
+
+  // Priority 2: exact provider match
+  if (idx === -1) {
+    idx = chain.findIndex((hop) => {
+      const provider = normalizeToken(hop.provider);
+      return provider !== '' && provider === pref;
+    });
+  }
+
+  // Priority 3: deterministic wallet-family alias match
+  if (idx === -1) {
+    idx = chain.findIndex((hop) => matchesWalletFamilyAlias(hop, pref));
+  }
+
+  if (idx <= 0) return { ordered: chain, promoted: false };
+  return {
+    ordered: [chain[idx], ...chain.slice(0, idx), ...chain.slice(idx + 1)],
+    promoted: true,
+  };
+}
+
 /**
  * Pin-aware candidate order for the in-router budget failover: a pinned
  * connection still gets first claim (today's behavior), but when it is over
  * its line the next wallet in the owner chain takes the call.
+ *
+ * When no explicit hard `pin` was requested, an optional soft
+ * `preferredWallet` promotes a matching active candidate to the front
+ * without ever overriding a hard pin or failing if absent/paused.
  */
-export function orderCandidates<K extends { label: string }>(keys: K[], pin?: string | null): K[] {
-  if (!pin) return keys;
-  const p = pin.toLowerCase();
-  const idx = keys.findIndex((k) => k.label.toLowerCase() === p);
-  if (idx <= 0) return keys;
-  return [keys[idx], ...keys.slice(0, idx), ...keys.slice(idx + 1)];
+export function orderCandidates<K extends StickyWalletCandidate>(
+  keys: K[],
+  pin?: string | null,
+  preferredWallet?: string | null,
+): K[] {
+  const trimmedPin = typeof pin === 'string' ? pin.trim() : '';
+  if (trimmedPin) {
+    const p = trimmedPin.toLowerCase();
+    const idx = keys.findIndex((k) => k.label.toLowerCase() === p);
+    if (idx <= 0) return keys;
+    return [keys[idx], ...keys.slice(0, idx), ...keys.slice(idx + 1)];
+  }
+  return promotePreferredWallet(keys, preferredWallet);
 }
 
 /** HTTP status for a wallet-budget rejection: policy, not auth — 429. */
@@ -339,6 +466,20 @@ export function triggerHeaderValue(
 ): string | null {
   if (!headers) return null;
   const raw = headers['x-manifest-trigger'] ?? headers['X-Manifest-Trigger'];
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  return raw.trim();
+}
+
+/**
+ * Pull the soft sticky wallet preference header (`x-manifest-preferred-wallet`)
+ * out of a request's headers. Header names arrive lowercased from Node/Express.
+ */
+export function preferredWalletHeaderValue(
+  headers: Record<string, unknown> | undefined | null,
+): string | null {
+  if (!headers) return null;
+  const raw =
+    headers['x-manifest-preferred-wallet'] ?? headers['X-Manifest-Preferred-Wallet'];
   if (typeof raw !== 'string' || !raw.trim()) return null;
   return raw.trim();
 }
@@ -396,7 +537,17 @@ export interface WalletBudgetGate {
     provider: string,
     authType?: string,
     agentId?: string,
-  ): Promise<Array<{ id: string; label: string; apiKey: string | null; region?: string | null }>>;
+  ): Promise<
+    Array<{
+      id: string;
+      label: string;
+      apiKey: string | null;
+      region?: string | null;
+      provider?: string | null;
+      is_active?: boolean | null;
+      paused?: boolean | null;
+    }>
+  >;
   /** Fresh read + parse of one wallet's `budget` column (config null = ungoverned). */
   configFor(tenantProviderId: string): Promise<ParsedWalletBudget>;
   /** The wallet that owns this key, or null when the key belongs to no wallet. */

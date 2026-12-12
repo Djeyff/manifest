@@ -74,7 +74,15 @@ export class WalletBudgetService implements WalletBudgetGate {
     provider: string,
     authType?: string,
     agentId?: string,
-  ): Promise<Array<{ id: string; label: string; apiKey: string | null }>> {
+  ): Promise<
+    Array<{
+      id: string;
+      label: string;
+      apiKey: string | null;
+      region?: string | null;
+      provider?: string | null;
+    }>
+  > {
     const keys = await this.providerKeyService.getProviderKeys(
       tenantId,
       provider,
@@ -86,6 +94,7 @@ export class WalletBudgetService implements WalletBudgetGate {
       label: key.label,
       apiKey: key.apiKey,
       region: key.region,
+      provider,
     }));
   }
 

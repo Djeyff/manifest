@@ -6,6 +6,9 @@ import {
   isOwnerAnswerTrigger,
   orderCandidates,
   parseWalletBudget,
+  preferredWalletHeaderValue,
+  promotePreferredRouteHop,
+  promotePreferredWallet,
   resolveWalletBudgetMode,
   triggerHeaderValue,
   walletBudgetMessage,
@@ -285,6 +288,138 @@ describe('orderCandidates', () => {
   it('returns the chain untouched without a pin or with an unknown pin', () => {
     expect(orderCandidates(keys, null)).toEqual(keys);
     expect(orderCandidates(keys, 'ghost')).toEqual(keys);
+  });
+
+  it('promotes preferredWallet when no hard pin is requested, and never overrides a hard pin', () => {
+    expect(orderCandidates(keys, null, ' zai-3 ')).toEqual([
+      { label: 'zai-3', id: 'w3' },
+      { label: 'main', id: 'w1' },
+      { label: 'reserve', id: 'w2' },
+    ]);
+    // Hard pin wins over soft preferredWallet
+    expect(orderCandidates(keys, 'reserve', 'zai-3')).toEqual([
+      { label: 'reserve', id: 'w2' },
+      { label: 'main', id: 'w1' },
+      { label: 'zai-3', id: 'w3' },
+    ]);
+    // Explicit hard pin (even if absent) blocks soft preferredWallet promotion
+    expect(orderCandidates(keys, 'ghost', 'zai-3')).toEqual(keys);
+  });
+});
+
+describe('promotePreferredWallet & preferredWalletHeaderValue', () => {
+  it('reads x-manifest-preferred-wallet case-insensitively and trims whitespace', () => {
+    expect(preferredWalletHeaderValue({ 'x-manifest-preferred-wallet': '  zai-2 ' })).toBe('zai-2');
+    expect(preferredWalletHeaderValue({ 'X-Manifest-Preferred-Wallet': 'main' })).toBe('main');
+    expect(preferredWalletHeaderValue({ 'x-manifest-preferred-wallet': '   ' })).toBeNull();
+    expect(preferredWalletHeaderValue({ 'x-manifest-preferred-wallet': ['a', 'b'] })).toBeNull();
+    expect(preferredWalletHeaderValue(undefined)).toBeNull();
+  });
+
+  it('matches label first, or provider if label does not match, skipping inactive/paused', () => {
+    const candidates = [
+      { label: 'primary', provider: 'openai', is_active: true },
+      { label: 'secondary', provider: 'zai', is_active: true },
+      { label: 'paused-zai', provider: 'zai', is_active: true, paused: true },
+      { label: 'inactive-zai', provider: 'zai', is_active: false },
+    ];
+
+    // Exact label match
+    expect(promotePreferredWallet(candidates, 'SECONDARY').map((c) => c.label)).toEqual([
+      'secondary',
+      'primary',
+      'paused-zai',
+      'inactive-zai',
+    ]);
+
+    // Provider fallback when label does not match
+    expect(promotePreferredWallet(candidates, 'zai').map((c) => c.label)).toEqual([
+      'secondary',
+      'primary',
+      'paused-zai',
+      'inactive-zai',
+    ]);
+
+    // Paused / inactive preferred wallet is not promoted
+    expect(promotePreferredWallet(candidates, 'paused-zai')).toEqual(candidates);
+    expect(promotePreferredWallet(candidates, 'inactive-zai')).toEqual(candidates);
+    expect(promotePreferredWallet(candidates, 'nonexistent')).toEqual(candidates);
+  });
+});
+
+describe('promotePreferredRouteHop (cross-provider header-tier hop promotion)', () => {
+  const mmHop = { provider: 'minimax', model: 'MiniMax-M3.1-Flash', keyLabel: 'RCR MM' };
+  const aliHop = { provider: 'alibaba', model: 'qwen3.8-flash', keyLabel: 'Alibaba' };
+  const zaiMainHop = { provider: 'zai', model: 'glm-4.7', keyLabel: 'RCR' };
+  const zaiBackupHop = { provider: 'zai', model: 'glm-4.7', keyLabel: 'RCR Backup' };
+
+  it('returns original chain with promoted=false when preferredWallet is absent or empty', () => {
+    expect(promotePreferredRouteHop(mmHop, [aliHop, zaiMainHop], undefined)).toEqual({
+      ordered: [mmHop, aliHop, zaiMainHop],
+      promoted: false,
+    });
+    expect(promotePreferredRouteHop(mmHop, null, '   ')).toEqual({
+      ordered: [mmHop],
+      promoted: false,
+    });
+  });
+
+  it('promotes exact keyLabel match ahead of provider/alias matches', () => {
+    const ccrMm = { provider: 'minimax', model: 'MiniMax-M3.1-Flash', keyLabel: 'CCR MM' };
+    const result = promotePreferredRouteHop(mmHop, [aliHop, ccrMm], ' ccr mm ');
+    expect(result).toEqual({
+      ordered: [ccrMm, mmHop, aliHop],
+      promoted: true,
+    });
+  });
+
+  it('promotes exact provider match and preserves relative order of remaining hops', () => {
+    const result = promotePreferredRouteHop(mmHop, [zaiMainHop, aliHop], 'alibaba');
+    expect(result).toEqual({
+      ordered: [aliHop, mmHop, zaiMainHop],
+      promoted: true,
+    });
+  });
+
+  it('promotes deterministic wallet-family alias matches (alibaba/qwen, minimax/mm, zai-max/zai-pro)', () => {
+    const dashscopeHop = {
+      provider: 'alibaba-coding-plan',
+      model: 'qwen3.8-flash',
+      keyLabel: 'Qwen Plan',
+    };
+    expect(promotePreferredRouteHop(mmHop, [dashscopeHop, zaiMainHop], 'alibaba')).toEqual({
+      ordered: [dashscopeHop, mmHop, zaiMainHop],
+      promoted: true,
+    });
+
+    const mmByLabel = { provider: 'custom-mm', model: 'm3', keyLabel: 'RCR MM' };
+    expect(promotePreferredRouteHop(aliHop, [mmByLabel], 'minimax')).toEqual({
+      ordered: [mmByLabel, aliHop],
+      promoted: true,
+    });
+
+    expect(promotePreferredRouteHop(mmHop, [zaiMainHop, zaiBackupHop], 'zai-max')).toEqual({
+      ordered: [zaiMainHop, mmHop, zaiBackupHop],
+      promoted: true,
+    });
+
+    expect(promotePreferredRouteHop(zaiMainHop, [zaiBackupHop], 'zai-pro')).toEqual({
+      ordered: [zaiBackupHop, zaiMainHop],
+      promoted: true,
+    });
+  });
+
+  it('returns promoted=false when primary already matches or when preferred provider is not in the tier chain', () => {
+    expect(promotePreferredRouteHop(mmHop, [aliHop], 'minimax')).toEqual({
+      ordered: [mmHop, aliHop],
+      promoted: false,
+    });
+
+    // Judgment tier with GLM only must NEVER synthesize or switch to Alibaba
+    expect(promotePreferredRouteHop(zaiMainHop, [zaiBackupHop], 'alibaba')).toEqual({
+      ordered: [zaiMainHop, zaiBackupHop],
+      promoted: false,
+    });
   });
 });
 

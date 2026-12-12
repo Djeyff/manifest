@@ -96,7 +96,8 @@ export interface CredentialFailurePresentation {
 }
 
 export interface RouteCredentialDeps {
-  providerKeyService: Pick<ProviderKeyService, 'selectProviderKey' | 'getProviderApiKey'>;
+  providerKeyService: Pick<ProviderKeyService, 'selectProviderKey' | 'getProviderApiKey'> &
+    Partial<Pick<ProviderKeyService, 'getProviderKeys'>>;
   oauth: OAuthServiceSet;
   /**
    * Wallet budgets (RET-692). Optional so upstream self-hosted installs
@@ -253,6 +254,7 @@ async function selectServingKey(
     provider: string;
     authType?: AuthType;
     providerKeyLabel?: string;
+    preferredWallet?: string | null;
     walletCaller?: WalletGateCallerContext;
     dashboardUrl?: string;
   },
@@ -267,6 +269,27 @@ async function selectServingKey(
   const gate = deps.walletBudget;
   const governing = gate && gate.mode() !== 'off';
   if (!gate || !governing) {
+    // Soft sticky wallet preference (RET-1211): when no explicit hard pin is
+    // requested and getProviderKeys is available, reorder active candidates so
+    // an active preferred wallet stays sticky without ever failing if missing.
+    const pref = typeof args.preferredWallet === 'string' ? args.preferredWallet.trim() : '';
+    if (!args.providerKeyLabel && pref && typeof deps.providerKeyService.getProviderKeys === 'function') {
+      const legacyCandidates = await deps.providerKeyService.getProviderKeys(
+        args.tenantId,
+        args.provider,
+        args.authType,
+        args.agentId,
+      );
+      if (Array.isArray(legacyCandidates) && legacyCandidates.length > 0) {
+        const tagged = legacyCandidates.map((candidate) => ({
+          ...candidate,
+          provider: args.provider,
+        }));
+        const orderedLegacy = orderCandidates(tagged, undefined, pref);
+        const picked = orderedLegacy.find((c) => c.apiKey !== null) ?? null;
+        if (picked) return { key: picked };
+      }
+    }
     // Legacy path: single selection, unchanged for installs without the gate.
     const key = await deps.providerKeyService.selectProviderKey(
       args.tenantId,
@@ -285,7 +308,7 @@ async function selectServingKey(
     args.agentId,
   );
   if (candidates.length === 0) return { key: null };
-  const ordered = orderCandidates(candidates, args.providerKeyLabel);
+  const ordered = orderCandidates(candidates, args.providerKeyLabel, args.preferredWallet);
   const caller = args.walletCaller ?? {};
   const now = new Date();
 
@@ -312,6 +335,7 @@ async function selectServingKey(
 
   for (const candidate of ordered) {
     if (candidate.apiKey === null) continue;
+    if (candidate.is_active === false || candidate.paused === true) continue;
     const target = gate.walletTarget ? await gate.walletTarget(candidate.id) : null;
     // Only a WALLET-GOVERNED key groups with its wallet: when the wallet has
     // no usable budget the key's own legacy line governs, so each key stays
@@ -357,8 +381,11 @@ async function selectServingKey(
   }
 
   // Shadow mode (or a chain where nothing was even blocked): serve the
-  // legacy choice — the top-priority wallet — and keep the traffic flowing.
-  return { key: ordered[0], selectedByGate: true };
+  // legacy choice — the top-priority active wallet — and keep the traffic flowing.
+  const shadowFallback =
+    ordered.find((c) => c.apiKey !== null && c.is_active !== false && c.paused !== true) ??
+    ordered[0];
+  return { key: shadowFallback, selectedByGate: true };
 }
 
 /**
@@ -373,6 +400,8 @@ export async function resolveRouteCredentials(
     provider: string;
     authType?: AuthType;
     providerKeyLabel?: string;
+    /** Soft sticky wallet preference (`x-manifest-preferred-wallet`); never overrides providerKeyLabel. */
+    preferredWallet?: string | null;
     /** Caller context for the night-window allowlist / owner-answer trigger. */
     walletCaller?: WalletGateCallerContext;
     /** Dashboard deep link for the wallet-block receipt message. */
