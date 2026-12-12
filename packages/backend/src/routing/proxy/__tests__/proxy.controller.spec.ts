@@ -659,6 +659,37 @@ describe('ProxyController', () => {
     );
   });
 
+  it('forwards x-manifest-preferred-wallet to proxyService.proxyRequest (RET-1211)', async () => {
+    const responseBody = { choices: [{ message: { content: 'hello' } }] };
+    proxyService.proxyRequest.mockResolvedValue({
+      forward: {
+        response: new Response(JSON.stringify(responseBody), { status: 200 }),
+        isGoogle: false,
+        isAnthropic: false,
+        isChatGpt: false,
+      },
+      meta: {
+        tier: 'standard',
+        model: 'glm-5',
+        provider: 'zai',
+        confidence: 1,
+        reason: 'scored',
+      },
+    });
+    const req = mockRequest({ model: 'auto', messages: [{ role: 'user', content: 'hi' }] }, 'user-1', {
+      'x-manifest-preferred-wallet': ' zai-2 ',
+    });
+    const { res } = mockResponse();
+
+    await controller.chatCompletions(req as never, res as never);
+
+    expect(proxyService.proxyRequest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        preferredWallet: 'zai-2',
+      }),
+    );
+  });
+
   it.each([
     ['chatCompletions', 'chat_completions', { messages: [{ role: 'user', content: 'hi' }] }],
     ['responses', 'responses', { input: 'hi' }],

@@ -35,6 +35,7 @@ import { ObservationReporter } from '../autofix/observation-reporter';
 import type { AutofixRecord } from '../autofix/autofix.types';
 import { sanitizeRequestHeaders } from './request-headers';
 import { buildProxySessionScope } from './proxy-session-scope';
+import { preferredWalletHeaderValue } from './wallet-budget';
 import {
   buildMetaHeaders,
   buildOpenAiCompatibleError,
@@ -413,6 +414,7 @@ export class ProxyController {
       slotAcquired = true;
       routingBody = redactInlineImageDataUrls(this.routingBody(body, req));
       const specificityOverride = req.headers['x-manifest-specificity'] as string | undefined;
+      const preferredWallet = preferredWalletHeaderValue(req.headers) ?? undefined;
       const { forward, meta, failedFallbacks, autofix, fallbackAutofix } =
         await this.proxyService.proxyRequest({
           agentId: req.ingestionContext.agentId,
@@ -428,6 +430,7 @@ export class ProxyController {
           agentName: req.ingestionContext.agentName,
           signal: clientAbort.signal,
           specificityOverride,
+          ...(preferredWallet ? { preferredWallet } : {}),
           headers: req.headers,
           apiMode,
           startProviderAttempt,

@@ -61,6 +61,7 @@ import {
   type RouteCredentialDeps,
 } from './route-credentials';
 import {
+  preferredWalletHeaderValue,
   triggerHeaderValue,
   WALLET_BUDGET_HTTP_STATUS,
   type WalletGateCallerContext,
@@ -206,6 +207,7 @@ interface HealedReforwardContext {
   signal?: AbortSignal;
   stream: boolean;
   specificityOverride?: ProxyRequestOptions['specificityOverride'];
+  preferredWallet?: ProxyRequestOptions['preferredWallet'];
   headers?: ProxyRequestOptions['headers'];
   signatureLookup: SignatureLookup;
   thinkingLookup: ThinkingBlockLookup;
@@ -360,6 +362,8 @@ export class ProxyService {
       return buildFriendlyResponse(message, stream, 'limit_exceeded', 'M200');
     }
 
+    const preferredWallet = opts.preferredWallet ?? preferredWalletHeaderValue(headers) ?? undefined;
+
     const credentials = await this.resolveCredentials(
       agentId,
       tenantId,
@@ -368,7 +372,11 @@ export class ProxyService {
         auth_type: route.authType,
         provider_key_label: route.keyLabel ?? undefined,
       },
-      { caller: walletCaller, dashboardUrl: getDashboardUrl(this.config, agentName, 'routing') },
+      {
+        caller: walletCaller,
+        dashboardUrl: getDashboardUrl(this.config, agentName, 'routing'),
+        preferredWallet,
+      },
     );
 
     const primaryModel = normalizeProviderModel(route.provider, route.model);
@@ -490,6 +498,7 @@ export class ProxyService {
           credentialDashboardUrl: dashboardUrl,
           clientAnthropicBeta: headers?.['anthropic-beta'],
           walletCaller,
+          preferredWallet,
         });
         if (fallbackResult) return fallbackResult;
       }
@@ -569,6 +578,7 @@ export class ProxyService {
                 signal,
                 stream,
                 specificityOverride,
+                preferredWallet,
                 headers,
                 provider: route.provider,
                 apiKey: credentials.apiKey,
@@ -711,6 +721,7 @@ export class ProxyService {
           credentialDashboardUrl: dashboardUrl,
           clientAnthropicBeta: headers?.['anthropic-beta'],
           walletCaller,
+          preferredWallet,
         });
         if (fallbackResult) {
           return {
@@ -880,11 +891,19 @@ export class ProxyService {
         'no route resolved for the healed model',
       );
     }
-    const credentials = await this.resolveCredentials(ctx.agentId, ctx.tenantId, {
-      provider: route.provider,
-      auth_type: route.authType,
-      provider_key_label: route.keyLabel ?? undefined,
-    });
+    const credentials = await this.resolveCredentials(
+      ctx.agentId,
+      ctx.tenantId,
+      {
+        provider: route.provider,
+        auth_type: route.authType,
+        provider_key_label: route.keyLabel ?? undefined,
+      },
+      {
+        preferredWallet:
+          ctx.preferredWallet ?? preferredWalletHeaderValue(ctx.headers) ?? undefined,
+      },
+    );
     if (!credentials.ok) {
       return this.retryHealedOnOriginalTransport(
         healedBody,
@@ -1303,7 +1322,11 @@ export class ProxyService {
     agentId: string,
     tenantId: string,
     resolved: { provider: string; auth_type?: AuthType; provider_key_label?: string },
-    gate?: { caller?: WalletGateCallerContext; dashboardUrl?: string },
+    gate?: {
+      caller?: WalletGateCallerContext;
+      dashboardUrl?: string;
+      preferredWallet?: string;
+    },
   ): Promise<ResolvedRouteCredentials> {
     return resolveRouteCredentials(this.routeCredentialDeps(), {
       agentId,
@@ -1311,6 +1334,7 @@ export class ProxyService {
       provider: resolved.provider,
       authType: resolved.auth_type,
       providerKeyLabel: resolved.provider_key_label,
+      preferredWallet: gate?.preferredWallet,
       walletCaller: gate?.caller,
       dashboardUrl: gate?.dashboardUrl,
     });
@@ -1369,6 +1393,8 @@ export class ProxyService {
     clientAnthropicBeta?: string | string[];
     /** Caller context for the wallet-budget gate on every fallback hop. */
     walletCaller?: WalletGateCallerContext;
+    /** Soft sticky wallet preference (`x-manifest-preferred-wallet`). */
+    preferredWallet?: string;
   }): Promise<ProxyResult | null> {
     const {
       agentId,
@@ -1423,6 +1449,7 @@ export class ProxyService {
       sessionCacheKey,
       args.clientAnthropicBeta,
       args.walletCaller,
+      args.preferredWallet,
     );
 
     this.recordTierIfScoring(sessionMomentumKey, resolved.tier);
