@@ -6,6 +6,8 @@ import {
   isOwnerAnswerTrigger,
   orderCandidates,
   parseWalletBudget,
+  preferredWalletHeaderValue,
+  promotePreferredWallet,
   resolveWalletBudgetMode,
   triggerHeaderValue,
   walletBudgetMessage,
@@ -285,6 +287,62 @@ describe('orderCandidates', () => {
   it('returns the chain untouched without a pin or with an unknown pin', () => {
     expect(orderCandidates(keys, null)).toEqual(keys);
     expect(orderCandidates(keys, 'ghost')).toEqual(keys);
+  });
+
+  it('promotes preferredWallet when no hard pin is requested, and never overrides a hard pin', () => {
+    expect(orderCandidates(keys, null, ' zai-3 ')).toEqual([
+      { label: 'zai-3', id: 'w3' },
+      { label: 'main', id: 'w1' },
+      { label: 'reserve', id: 'w2' },
+    ]);
+    // Hard pin wins over soft preferredWallet
+    expect(orderCandidates(keys, 'reserve', 'zai-3')).toEqual([
+      { label: 'reserve', id: 'w2' },
+      { label: 'main', id: 'w1' },
+      { label: 'zai-3', id: 'w3' },
+    ]);
+    // Explicit hard pin (even if absent) blocks soft preferredWallet promotion
+    expect(orderCandidates(keys, 'ghost', 'zai-3')).toEqual(keys);
+  });
+});
+
+describe('promotePreferredWallet & preferredWalletHeaderValue', () => {
+  it('reads x-manifest-preferred-wallet case-insensitively and trims whitespace', () => {
+    expect(preferredWalletHeaderValue({ 'x-manifest-preferred-wallet': '  zai-2 ' })).toBe('zai-2');
+    expect(preferredWalletHeaderValue({ 'X-Manifest-Preferred-Wallet': 'main' })).toBe('main');
+    expect(preferredWalletHeaderValue({ 'x-manifest-preferred-wallet': '   ' })).toBeNull();
+    expect(preferredWalletHeaderValue({ 'x-manifest-preferred-wallet': ['a', 'b'] })).toBeNull();
+    expect(preferredWalletHeaderValue(undefined)).toBeNull();
+  });
+
+  it('matches label first, or provider if label does not match, skipping inactive/paused', () => {
+    const candidates = [
+      { label: 'primary', provider: 'openai', is_active: true },
+      { label: 'secondary', provider: 'zai', is_active: true },
+      { label: 'paused-zai', provider: 'zai', is_active: true, paused: true },
+      { label: 'inactive-zai', provider: 'zai', is_active: false },
+    ];
+
+    // Exact label match
+    expect(promotePreferredWallet(candidates, 'SECONDARY').map((c) => c.label)).toEqual([
+      'secondary',
+      'primary',
+      'paused-zai',
+      'inactive-zai',
+    ]);
+
+    // Provider fallback when label does not match
+    expect(promotePreferredWallet(candidates, 'zai').map((c) => c.label)).toEqual([
+      'secondary',
+      'primary',
+      'paused-zai',
+      'inactive-zai',
+    ]);
+
+    // Paused / inactive preferred wallet is not promoted
+    expect(promotePreferredWallet(candidates, 'paused-zai')).toEqual(candidates);
+    expect(promotePreferredWallet(candidates, 'inactive-zai')).toEqual(candidates);
+    expect(promotePreferredWallet(candidates, 'nonexistent')).toEqual(candidates);
   });
 });
 

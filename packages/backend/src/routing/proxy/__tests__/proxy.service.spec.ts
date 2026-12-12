@@ -343,6 +343,42 @@ describe('ProxyService — orchestration', () => {
       );
     });
 
+    it('honors x-manifest-preferred-wallet header when no hard pin is set (RET-1211)', async () => {
+      resolveService.resolve.mockResolvedValue({
+        tier: 'standard',
+        route: route('zai', 'api_key', 'glm-5'),
+        fallback_routes: null,
+        confidence: 0.9,
+        score: 5,
+        reason: 'scored',
+      });
+      (providerKeyService as Partial<Pick<ProviderKeyService, 'getProviderKeys'>>).getProviderKeys =
+        jest.fn().mockResolvedValue([
+          { id: 'w1', label: 'zai-1', priority: 0, apiKey: 'sk-z1', region: null },
+          { id: 'w2', label: 'zai-2', priority: 1, apiKey: 'sk-z2', region: null },
+        ]);
+      fallbackService.tryForwardToProvider.mockResolvedValue({
+        response: okResponse(200),
+        isGoogle: false,
+        isAnthropic: false,
+        isChatGpt: false,
+      });
+
+      const result = await svc.proxyRequest(
+        baseOpts({ headers: { 'x-manifest-preferred-wallet': 'zai-2' } } as never),
+      );
+
+      expect(fallbackService.tryForwardToProvider).toHaveBeenCalledWith(
+        expect.objectContaining({
+          apiKey: 'sk-z2',
+          providerKeyLabel: 'zai-2',
+          tenantProviderId: 'w2',
+        }),
+      );
+      expect(result.meta.provider_key_label).toBe('zai-2');
+      expect(result.meta.tenantProviderId).toBe('w2');
+    });
+
     it('replaces null content with empty string', async () => {
       resolveService.resolve.mockResolvedValue({
         tier: 'standard',

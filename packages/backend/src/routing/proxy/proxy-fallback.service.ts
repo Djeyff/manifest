@@ -277,6 +277,8 @@ export class ProxyFallbackService {
      * primary hop saw.
      */
     walletCaller?: WalletGateCallerContext,
+    /** Soft sticky wallet preference (`x-manifest-preferred-wallet`, RET-1211). */
+    preferredWallet?: string,
   ): Promise<{
     success: {
       forward: ForwardResult;
@@ -354,6 +356,7 @@ export class ProxyFallbackService {
         provider,
         authType,
         providerKeyLabel,
+        preferredWallet,
         walletCaller,
       });
       if (!credentials.ok) {

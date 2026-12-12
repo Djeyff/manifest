@@ -9,7 +9,15 @@ import {
   type WalletSpend,
 } from './wallet-budget';
 
-type WalletRow = { id: string; label: string; apiKey: string | null; region?: string | null };
+type WalletRow = {
+  id: string;
+  label: string;
+  apiKey: string | null;
+  region?: string | null;
+  provider?: string | null;
+  is_active?: boolean | null;
+  paused?: boolean | null;
+};
 
 /** 14:00Z = 10:00 SDQ — daytime, outside the night window. */
 const DAY = new Date('2026-11-19T14:00:00.000Z');
@@ -325,5 +333,119 @@ describe('resolveRouteCredentials — wallet budget gate (RET-692)', () => {
 
     expect(blocked.reason).toBe('no_provider_key');
     expect(blocked.presentation).toBeUndefined();
+  });
+
+  describe('sticky preferredWallet (x-manifest-preferred-wallet, RET-1211)', () => {
+    const ZAI_1: WalletRow = { id: 'w1', label: 'zai-1', apiKey: 'sk-z1', provider: 'zai' };
+    const ZAI_2: WalletRow = { id: 'w2', label: 'zai-2', apiKey: 'sk-z2', provider: 'zai' };
+    const ZAI_3: WalletRow = { id: 'w3', label: 'zai-3', apiKey: 'sk-z3', provider: 'zai' };
+
+    it('promotes an active preferredWallet to the front when no hard providerKeyLabel pin is set', async () => {
+      const gate = new FakeGate([ZAI_1, ZAI_2, ZAI_3]);
+      gate.configs.set(ZAI_1.id, ungoverned());
+      gate.configs.set(ZAI_2.id, ungoverned());
+      gate.configs.set(ZAI_3.id, ungoverned());
+
+      const result = expectServed(
+        await resolveRouteCredentials(
+          deps(gate),
+          args({ providerKeyLabel: undefined, preferredWallet: ' ZAI-2 ' }) as never,
+        ),
+      );
+
+      expect(result.keyLabel).toBe('zai-2');
+      expect(result.tenantProviderId).toBe('w2');
+    });
+
+    it('never overrides an explicit hard providerKeyLabel pin', async () => {
+      const gate = new FakeGate([ZAI_1, ZAI_2, ZAI_3]);
+      gate.configs.set(ZAI_1.id, ungoverned());
+      gate.configs.set(ZAI_2.id, ungoverned());
+      gate.configs.set(ZAI_3.id, ungoverned());
+
+      const result = expectServed(
+        await resolveRouteCredentials(
+          deps(gate),
+          args({ providerKeyLabel: 'zai-1', preferredWallet: 'zai-3' }) as never,
+        ),
+      );
+
+      expect(result.keyLabel).toBe('zai-1');
+      expect(result.tenantProviderId).toBe('w1');
+    });
+
+    it('falls back seamlessly to normal order when preferredWallet is paused, inactive, missing, or budget-blocked', async () => {
+      const pausedGate = new FakeGate([
+        { ...ZAI_2, paused: true },
+        ZAI_1,
+        { ...ZAI_3, is_active: false },
+      ]);
+      pausedGate.configs.set(ZAI_1.id, ungoverned());
+
+      const resPaused = expectServed(
+        await resolveRouteCredentials(
+          deps(pausedGate),
+          args({ providerKeyLabel: undefined, preferredWallet: 'zai-2' }) as never,
+        ),
+      );
+      expect(resPaused.keyLabel).toBe('zai-1');
+
+      const resInactive = expectServed(
+        await resolveRouteCredentials(
+          deps(pausedGate),
+          args({ providerKeyLabel: undefined, preferredWallet: 'zai-3' }) as never,
+        ),
+      );
+      expect(resInactive.keyLabel).toBe('zai-1');
+
+      const resMissing = expectServed(
+        await resolveRouteCredentials(
+          deps(pausedGate),
+          args({ providerKeyLabel: undefined, preferredWallet: 'does-not-exist' }) as never,
+        ),
+      );
+      expect(resMissing.keyLabel).toBe('zai-1');
+
+      // Budget-blocked preferredWallet falls through to next healthy wallet
+      const budgetGate = new FakeGate([ZAI_1, ZAI_2]);
+      budgetGate.configs.set(ZAI_1.id, ungoverned());
+      budgetGate.configs.set(ZAI_2.id, governed({ daily_usd: 5 }));
+      budgetGate.spends.set(ZAI_2.id, { day_usd: 5, week_usd: 5 });
+
+      const resBlocked = expectServed(
+        await resolveRouteCredentials(
+          deps(budgetGate),
+          args({ providerKeyLabel: undefined, preferredWallet: 'zai-2' }) as never,
+        ),
+      );
+      expect(resBlocked.keyLabel).toBe('zai-1');
+    });
+
+    it('supports sticky preferredWallet in off/legacy mode via getProviderKeys without failing on missing', async () => {
+      const gate = new FakeGate([ZAI_1, ZAI_2], 'off');
+      const routeDeps = deps(gate);
+      (routeDeps.providerKeyService as { getProviderKeys?: jest.Mock }).getProviderKeys = jest.fn(
+        async () => [
+          { id: 'w1', label: 'zai-1', priority: 0, apiKey: 'sk-z1', region: null },
+          { id: 'w2', label: 'zai-2', priority: 1, apiKey: 'sk-z2', region: null },
+        ],
+      );
+
+      const hit = expectServed(
+        await resolveRouteCredentials(
+          routeDeps,
+          args({ providerKeyLabel: undefined, preferredWallet: 'zai-2' }) as never,
+        ),
+      );
+      expect(hit.keyLabel).toBe('zai-2');
+
+      const miss = expectServed(
+        await resolveRouteCredentials(
+          routeDeps,
+          args({ providerKeyLabel: undefined, preferredWallet: 'nonexistent' }) as never,
+        ),
+      );
+      expect(miss.keyLabel).toBe('zai-1');
+    });
   });
 });
