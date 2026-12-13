@@ -407,6 +407,16 @@ describe('promotePreferredRouteHop (cross-provider header-tier hop promotion)', 
       ordered: [zaiBackupHop, zaiMainHop],
       promoted: true,
     });
+
+    const openaiHop = { provider: 'openai', model: 'gpt-5.4', keyLabel: 'Default' };
+    expect(promotePreferredRouteHop(zaiMainHop, [openaiHop], 'openai')).toEqual({
+      ordered: [openaiHop, zaiMainHop],
+      promoted: true,
+    });
+    expect(promotePreferredRouteHop(zaiMainHop, [openaiHop], 'codex')).toEqual({
+      ordered: [openaiHop, zaiMainHop],
+      promoted: true,
+    });
   });
 
   it('returns promoted=false when primary already matches or when preferred provider is not in the tier chain', () => {

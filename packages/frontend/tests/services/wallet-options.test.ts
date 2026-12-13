@@ -112,6 +112,7 @@ describe('wallet display name', () => {
     expect(walletDisplayName('MAIN', 'zai')).toBe('MAIN (Z.AI Max)');
     expect(walletDisplayName('MM', 'minimax')).toBe('MM (MiniMax)');
     expect(walletDisplayName('BACKUP', 'zai')).toBe('BACKUP (Z.AI Pro)');
+    expect(walletDisplayName('OpenAI', 'openai')).toBe('OpenAI (OpenAI Sub)');
   });
 
   it('falls back to the raw name for an unknown wallet', () => {

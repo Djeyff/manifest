@@ -54,6 +54,7 @@ const PLAN_BY_NAME: Record<string, string> = {
   MAIN: 'Z.AI Max',
   MM: 'MiniMax',
   BACKUP: 'Z.AI Pro',
+  OPENAI: 'OpenAI Sub',
 };
 
 /** Fallback plan label per provider id, used when the name is unknown. */
@@ -61,6 +62,7 @@ const PLAN_BY_PROVIDER: Record<string, string> = {
   'zai-max': 'Z.AI Max',
   'zai-pro': 'Z.AI Pro',
   minimax: 'MiniMax',
+  openai: 'OpenAI Sub',
 };
 
 /** Strip a decorated name (`MM · minimax`) down to its base name. */

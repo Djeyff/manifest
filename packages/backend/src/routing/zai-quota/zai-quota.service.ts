@@ -28,6 +28,14 @@ import {
   parseMinimaxSubscriptionBlob,
   parseMinimaxTokenPlanRemainsPayload,
 } from './minimax-quota-monitor';
+import {
+  OPENAI_QUOTA_BASE_DEFAULT,
+  OPENAI_QUOTA_PATH,
+  OPENAI_QUOTA_SOURCE,
+  openaiQuotaWindowParsed,
+  parseOpenaiSubscriptionBlob,
+  parseOpenaiWhamUsagePayload,
+} from './openai-quota-monitor';
 
 /** Poll cadence: every 60s unless ZAI_QUOTA_POLL_SEC says otherwise. */
 const DEFAULT_POLL_SEC = 60;
@@ -42,6 +50,8 @@ const BOOT_DELAY_MS = 5_000;
 
 /** tenant_providers.provider value of MiniMax M Plan subscription connections. */
 const MINIMAX_PROVIDER_ID = 'minimax';
+/** tenant_providers.provider value of OpenAI ChatGPT/Codex subscription connections. */
+const OPENAI_PROVIDER_ID = 'openai';
 
 /**
  * RET-936: the control-room credits reader lands the ALIBABA state file on
@@ -70,9 +80,11 @@ function clampTimeoutMs(envValue: string | undefined): number {
   return Math.min(60_000, Math.max(1_000, Math.trunc(parsed)));
 }
 
-/** Feed provenance for one connection kind (RET-500-nodupe). */
+/** Feed provenance for one connection kind (RET-500-nodupe / RET-1243). */
 function sourceForKind(kind: QuotaConnectionKind): string {
-  return kind === 'minimax' ? MINIMAX_QUOTA_SOURCE : ZAI_QUOTA_SOURCE;
+  if (kind === 'minimax') return MINIMAX_QUOTA_SOURCE;
+  if (kind === 'openai') return OPENAI_QUOTA_SOURCE;
+  return ZAI_QUOTA_SOURCE;
 }
 
 /**
@@ -107,6 +119,7 @@ export class ZaiQuotaService implements OnModuleInit, OnModuleDestroy {
   private readonly timeoutMs: number;
   private readonly monitorBase: string;
   private readonly minimaxBase: string;
+  private readonly openaiBase: string;
   private readonly cooldownUntil = new Map<string, number>();
   private readonly fetchImpl?: FetchJsonImpl;
   /** RET-936: credits-file path (null disables the ALIBABA mirror). */
@@ -147,6 +160,9 @@ export class ZaiQuotaService implements OnModuleInit, OnModuleDestroy {
     const configuredMinimaxBase = (env['MINIMAX_QUOTA_MONITOR_BASE'] ?? '').replace(/\/+$/, '');
     this.minimaxBase =
       configuredMinimaxBase !== '' ? configuredMinimaxBase : MINIMAX_QUOTA_BASE_DEFAULT;
+    const configuredOpenaiBase = (env['OPENAI_QUOTA_MONITOR_BASE'] ?? '').replace(/\/+$/, '');
+    this.openaiBase =
+      configuredOpenaiBase !== '' ? configuredOpenaiBase : OPENAI_QUOTA_BASE_DEFAULT;
     this.fetchImpl = fetchImpl;
   }
 
@@ -294,6 +310,16 @@ export class ZaiQuotaService implements OnModuleInit, OnModuleDestroy {
         }
         bearerKey = blob.accessToken;
         url = `${blob.resourceOrigin ?? this.minimaxBase}${MINIMAX_QUOTA_PATH}`;
+      } else if (connection.kind === 'openai') {
+        const blob = parseOpenaiSubscriptionBlob(plaintext);
+        if (!blob) {
+          snapshot.error = 'key_blob_invalid';
+          carryForward(previous, snapshot);
+          this.state.poll_errors += 1;
+          return snapshot;
+        }
+        bearerKey = blob.accessToken;
+        url = `${this.openaiBase}${OPENAI_QUOTA_PATH}`;
       } else {
         bearerKey = plaintext;
         url = this.monitorUrl();
@@ -369,6 +395,27 @@ export class ZaiQuotaService implements OnModuleInit, OnModuleDestroy {
       snapshot.error = null;
       return snapshot;
     }
+    if (connection.kind === 'openai') {
+      // RET-1243: OpenAI ChatGPT/Codex subscription usage (`/backend-api/wham/usage`).
+      // Pro $100 plans omit the 5h window and report weekly only — valid whenever
+      // at least one window (5h OR weekly) parsed cleanly.
+      const parsed = parseOpenaiWhamUsagePayload(response.body);
+      snapshot.five_h_pct_left = parsed.five_h_pct_left;
+      snapshot.weekly_pct_left = parsed.weekly_pct_left;
+      snapshot.five_h_reset_at = parsed.five_h_reset_at;
+      snapshot.weekly_reset_at = parsed.weekly_reset_at;
+      snapshot.plan_level = parsed.plan_level;
+      snapshot.subscription_status = parsed.subscription_status;
+      if (!openaiQuotaWindowParsed(parsed)) {
+        snapshot.error = 'parse_failed_openai';
+        carryForward(previous, snapshot);
+        this.state.poll_errors += 1;
+        return snapshot;
+      }
+      snapshot.seen_at = nowIso;
+      snapshot.error = null;
+      return snapshot;
+    }
     const parsed = parseZaiQuotaLimitPayload(response.body);
     snapshot.five_h_pct_left = parsed.five_h_pct_left;
     snapshot.weekly_pct_left = parsed.weekly_pct_left;
@@ -425,7 +472,23 @@ export class ZaiQuotaService implements OnModuleInit, OnModuleDestroy {
           apiKeyEncrypted: row.api_key_encrypted as string,
           kind: 'minimax' as const,
         }));
-      const connections = [...zai, ...minimax]
+      // RET-1243: OpenAI ChatGPT/Codex subscription rows (`provider='openai'`,
+      // `auth_type='subscription'`). Normalize generic 'Default' label to 'OpenAI'
+      // so feed keys never collide with other providers' Default rows.
+      const openai = found
+        .filter(
+          (row) => subscriptionKeyPresent(row) && String(row.provider) === OPENAI_PROVIDER_ID,
+        )
+        .map((row) => {
+          const rawLabel = (row.label ?? '').trim();
+          const label = rawLabel === '' || rawLabel.toLowerCase() === 'default' ? 'OpenAI' : rawLabel;
+          return {
+            label,
+            apiKeyEncrypted: row.api_key_encrypted as string,
+            kind: 'openai' as const,
+          };
+        });
+      const connections = [...zai, ...minimax, ...openai]
         .filter((connection) => connection.label !== '')
         .sort((a, b) => a.label.localeCompare(b.label) || a.kind.localeCompare(b.kind));
       this.repoWarned = false;
@@ -469,7 +532,11 @@ export class ZaiQuotaService implements OnModuleInit, OnModuleDestroy {
     timeoutMs: number,
   ): Promise<{ status: number; body: unknown }> {
     const response = await fetch(url, {
-      headers: { Authorization: `Bearer ${bearerKey}` },
+      headers: {
+        Authorization: `Bearer ${bearerKey}`,
+        Accept: 'application/json',
+        'User-Agent': 'codex-cli',
+      },
       signal: AbortSignal.timeout(timeoutMs),
     });
     const text = await response.text();
@@ -484,7 +551,7 @@ export class ZaiQuotaService implements OnModuleInit, OnModuleDestroy {
 }
 
 /** Minimal connection view the poller needs (keeps specs honest and small). */
-type QuotaConnectionKind = 'zai' | 'minimax';
+type QuotaConnectionKind = 'zai' | 'minimax' | 'openai';
 
 interface ZaiSubscriptionConnection {
   label: string;

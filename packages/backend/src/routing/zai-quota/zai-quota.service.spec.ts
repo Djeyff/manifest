@@ -99,7 +99,7 @@ describe('ZaiQuotaService (RET-595)', () => {
     const svc = new ZaiQuotaService(
       makeRepo([
         zaiRow(),
-        zaiRow({ provider: 'openai' }),
+        zaiRow({ provider: 'deepseek' }),
         zaiRow({ auth_type: 'api_key' }),
         zaiRow({ api_key_encrypted: null as unknown as string }),
         // RET-500-nodupe: a PARKED (is_active=false) seat still polls —
