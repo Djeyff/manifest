@@ -243,9 +243,8 @@ export function excludePlaygroundAgents<T extends ObjectLiteral>(
  * request, so there are two predicates:
  *
  *  - `EXCLUDE_DIRECT_ATTEMPTS_PREDICATE` filters an attempt-level aggregate
- *    directly. `IS DISTINCT FROM` rather than `!=` because an attempt recorded
- *    before a route was chosen (pending/cancelled) carries a NULL
- *    `routing_reason`, which `!=` would drop (NULL comparison yields NULL).
+ *    directly. `IS DISTINCT FROM` also keeps rows with no recorded routing
+ *    reason, for example a cancelled request that did not reach a provider.
  *  - `sqlExcludeDirectRequests(alias)` filters a request-level aggregate via
  *    `NOT EXISTS` on its attempts — mirroring how `getRequests` applies every
  *    other attempt-level facet. A request with no attempts at all (recorded
@@ -413,39 +412,41 @@ export function selectMessageRowColumns<T extends ObjectLiteral>(
   qb: SelectQueryBuilder<T>,
   costExpr: string,
 ): SelectQueryBuilder<T> {
-  return qb
-    .leftJoin(CustomProvider, 'cp', CUSTOM_PROVIDER_JOIN_CONDITION)
-    .select('at.id', 'id')
-    .addSelect('at.timestamp', 'timestamp')
-    .addSelect('at.agent_name', 'agent_name')
-    .addSelect('at.model', 'model')
-    .addSelect('at.provider', 'provider')
-    .addSelect('at.model', 'display_name')
-    .addSelect('at.input_tokens', 'input_tokens')
-    .addSelect('at.output_tokens', 'output_tokens')
-    .addSelect('at.status', 'status')
-    .addSelect('at.input_tokens + at.output_tokens', 'total_tokens')
-    .addSelect(costExpr, 'cost')
-    .addSelect('at.routing_tier', 'routing_tier')
-    .addSelect('at.routing_reason', 'routing_reason')
-    .addSelect('at.specificity_category', 'specificity_category')
-    .addSelect('at.error_message', 'error_message')
-    .addSelect('at.error_code', 'error_code')
-    .addSelect('at.error_origin', 'error_origin')
-    .addSelect('at.error_class', 'error_class')
-    .addSelect('at.error_http_status', 'error_http_status')
-    .addSelect('at.auth_type', 'auth_type')
-    .addSelect('at.fallback_from_model', 'fallback_from_model')
-    .addSelect('at.fallback_index', 'fallback_index')
-    .addSelect('at.feedback_rating', 'feedback_rating')
-    .addSelect('at.header_tier_id', 'header_tier_id')
-    .addSelect('at.header_tier_name', 'header_tier_name')
-    .addSelect('at.header_tier_color', 'header_tier_color')
-    .addSelect('at.provider_key_label', 'provider_key_label')
-    .addSelect('cp.name', 'custom_provider_name')
-    .addSelect('at.autofix_applied', 'autofix_applied')
-    .addSelect('at.autofix_role', 'autofix_role')
-    // Wallet chip for the key that served the request (RET-692-FU1).
-    .addSelect(WALLET_NAME_EXPR, 'wallet_name')
-    .addSelect(WALLET_COLOR_EXPR, 'wallet_color');
+  return (
+    qb
+      .leftJoin(CustomProvider, 'cp', CUSTOM_PROVIDER_JOIN_CONDITION)
+      .select('at.id', 'id')
+      .addSelect('at.timestamp', 'timestamp')
+      .addSelect('at.agent_name', 'agent_name')
+      .addSelect('at.model', 'model')
+      .addSelect('at.provider', 'provider')
+      .addSelect('at.model', 'display_name')
+      .addSelect('at.input_tokens', 'input_tokens')
+      .addSelect('at.output_tokens', 'output_tokens')
+      .addSelect('at.status', 'status')
+      .addSelect('at.input_tokens + at.output_tokens', 'total_tokens')
+      .addSelect(costExpr, 'cost')
+      .addSelect('at.routing_tier', 'routing_tier')
+      .addSelect('at.routing_reason', 'routing_reason')
+      .addSelect('at.specificity_category', 'specificity_category')
+      .addSelect('at.error_message', 'error_message')
+      .addSelect('at.error_code', 'error_code')
+      .addSelect('at.error_origin', 'error_origin')
+      .addSelect('at.error_class', 'error_class')
+      .addSelect('at.error_http_status', 'error_http_status')
+      .addSelect('at.auth_type', 'auth_type')
+      .addSelect('at.fallback_from_model', 'fallback_from_model')
+      .addSelect('at.fallback_index', 'fallback_index')
+      .addSelect('at.feedback_rating', 'feedback_rating')
+      .addSelect('at.header_tier_id', 'header_tier_id')
+      .addSelect('at.header_tier_name', 'header_tier_name')
+      .addSelect('at.header_tier_color', 'header_tier_color')
+      .addSelect('at.provider_key_label', 'provider_key_label')
+      .addSelect('cp.name', 'custom_provider_name')
+      .addSelect('at.autofix_applied', 'autofix_applied')
+      .addSelect('at.autofix_role', 'autofix_role')
+      // Wallet chip for the key that served the request (RET-692-FU1).
+      .addSelect(WALLET_NAME_EXPR, 'wallet_name')
+      .addSelect(WALLET_COLOR_EXPR, 'wallet_color')
+  );
 }

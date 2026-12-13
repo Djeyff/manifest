@@ -32,6 +32,7 @@ import ModelPickerModal from './ModelPickerModal.js';
 import HeaderTierSnippetModal from './HeaderTierSnippetModal.js';
 import RouteKeyChip from './RouteKeyChip.js';
 import { useWalletOptions, walletOptionsForProvider } from '../services/api/wallet-options.js';
+import ModelDeprecationTag from './ModelDeprecationTag.jsx';
 import KeyPickerModal from './KeyPickerModal.js';
 import { toast } from '../services/toast-store.js';
 import { modelParamsScopeForHeaderTier } from 'manifest-shared';
@@ -437,6 +438,7 @@ const HeaderTierCard: Component<Props> = (props) => {
                     })()}
                   </Show>
                   <span class="routing-card__main">{modelLabel() || modelName()}</span>
+                  <ModelDeprecationTag provider={providerId()} model={modelName()} />
                 </div>
                 <div style="display: flex; align-items: center; gap: 4px; flex-shrink: 0;">
                   <Show when={primaryWallets().length > 1 || primaryKeys().length > 1}>

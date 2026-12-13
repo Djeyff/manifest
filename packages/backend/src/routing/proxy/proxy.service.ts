@@ -292,7 +292,7 @@ export class ProxyService {
       signal,
       specificityOverride,
       headers,
-      startProviderAttempt,
+      startProviderAttempt: startAttempt,
     } = opts;
     const apiMode = opts.apiMode ?? 'chat_completions';
     const routingSource = opts.routingBody ?? body;
@@ -362,7 +362,8 @@ export class ProxyService {
       return buildFriendlyResponse(message, stream, 'limit_exceeded', 'M200');
     }
 
-    const preferredWallet = opts.preferredWallet ?? preferredWalletHeaderValue(headers) ?? undefined;
+    const preferredWallet =
+      opts.preferredWallet ?? preferredWalletHeaderValue(headers) ?? undefined;
 
     const credentials = await this.resolveCredentials(
       agentId,
@@ -392,6 +393,10 @@ export class ProxyService {
     // Pass the agentId here as a thin context bag; the storage is already
     // route-scoped, so no per-provider filter is needed downstream.
     const explicitModelOverride = resolved.explicit_model_override === true;
+    const startProviderAttempt: StartProviderAttempt | undefined =
+      explicitModelOverride && startAttempt
+        ? (attempt) => startAttempt({ ...attempt, direct: true })
+        : startAttempt;
     const scopeKey = modelParamsScopeForRouting({
       tier: resolved.tier,
       specificityCategory: resolved.specificity_category,
