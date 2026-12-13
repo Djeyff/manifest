@@ -8,7 +8,7 @@ Manifest is a smart model router for **AI agents**. It sits between an agent and
 
 **"Harness" is the dashboard word for an agent.** The UI now labels agents **Harnesses** (nav item "Harnesses", routes under `/harnesses`, categories `AI agent` / `Automation` / `App AI SDK` / `Coding Assistant` from `CATEGORY_LABELS` in `packages/shared/src/agent-type.ts`). This is a **copy-level rename only**: backend code, database tables (`agents`, `agent_messages`, …), API routes (`/api/v1/agents/*`), and entity/service names all still say _agent_. Legacy `/agents/*` dashboard URLs redirect to `/harnesses/*`. When writing UI copy say "harness"; when writing code or API docs keep "agent".
 
-**Product note:** this repo is **Manifest LLM Gateway**, the open-source LLM gateway of Manifest, available and maintained. The dashboard and the READMEs carry no promotion of any other Manifest product: not the self-healing layer at `dashboard.manifest.build` (on hold), and no API Bot banner or sidebar card (removed). `POST /api/v1/waitlist/pivot/claim` stays only for self-hosted versions that still ship the old sidebar card. The sidebar's "Custom development" button opens `ServicesContactModal`, which posts to `POST /api/v1/services/contact`; the backend relays it to `https://manifest.build/api/contact` (mnfst/website `api/contact.js`), which emails the team. Nothing is stored.
+**Product note:** this repo is **Manifest LLM Gateway**, the open-source LLM gateway of Manifest, available and maintained. The dashboard and the READMEs carry no promotion of any other Manifest product: not the self-healing layer at `dashboard.manifest.build` (on hold), and no API Bot banner or sidebar card (removed). The sidebar's "Custom development" button opens `ServicesContactModal`, which posts to `POST /api/v1/services/contact`; the backend relays it to `https://manifest.build/api/contact` (mnfst/website `api/contact.js`), which stores it as a lead in Peacock, emails it to hello@manifest.build and posts it to the #_contact Slack channel.
 
 **Supported agents**: see `AGENT_PLATFORMS` in `packages/shared/src/agent-type.ts` for the current list (OpenClaw, Hermes, Claude Code, OpenCode, generic OpenAI/Anthropic SDK slots, and others — don't duplicate the list here, it grows independently of this doc). OpenClaw remains the deepest integration, but no new code or copy should frame Manifest as OpenClaw-only. When adding examples, prefer "AI agent" as the noun and pick OpenClaw as the worked example rather than the sole target. Manifest is consumed as a generic OpenAI-compatible HTTP endpoint — there are no first-party OpenClaw plugins in this repo anymore.
 
@@ -138,13 +138,13 @@ packages/
 │   │   ├── model-discovery/                 # Per-provider model fetching + fallback
 │   │   ├── billing/                         # Stripe billing status + plan limits
 │   │   ├── error-pages/                     # Custom error-page config (internal + public)
-│   │   ├── waitlist/                        # Pivot waiting-list claims + legacy Autofix claim compatibility route
 │   │   ├── discovery/                       # Self-hosted discovery onboarding (forwarded to Peacock)
 │   │   ├── crm-metrics/                     # Cloud-only internal feed: Autofix-healed cohort + waitlist claims + corporate signups (secret-gated)
 │   │   ├── cors-csp-config.ts               # Wingman CORS/CSP origin allowlists
 │   │   ├── sentry/                          # Sentry init-options builder (SENTRY_DSN-gated)
 │   │   ├── telemetry/                       # Anonymous self-hosted telemetry
 │   │   ├── version/                         # GET /api/v1/version — self-hosted "new version available" check
+│   │   ├── model-deprecations/              # Model deprecation catalogue (daily fetch) + GET /api/v1/model-deprecations
 │   │   └── mcp/                             # Remote MCP server (OAuth 2.1 bearer, stateless per-POST, tools/ per domain)
 │   └── test/                                # E2E tests (supertest)
 ├── frontend/
@@ -424,11 +424,9 @@ Every resource belongs to a tenant; users only authenticate and (optionally) app
 | GET                       | `/api/v1/provider-analytics/*`                                                                  | Session/API Key                           | Per-provider analytics                                                                                                                                                                                                                            |
 | GET                       | `/api/v1/errors/breakdown`                                                                      | Session/API Key                           | Error breakdown analytics                                                                                                                                                                                                                         |
 | GET/PATCH                 | `/api/v1/billing/*`                                                                             | Session/API Key                           | Billing status, light `plan` endpoint, email preferences (Stripe)                                                                                                                                                                                 |
-| POST                      | `/api/v1/waitlist/autofix/claim`                                                                | Public                                    | Deprecated no-op compatibility route for older self-hosted versions                                                                                                                                                                               |
-| POST                      | `/api/v1/waitlist/pivot/claim`                                                                  | Public                                    | Closed pivot waiting-list claim, kept for older self-hosted versions; records origin (cloud/self-hosted)                                                                                                                                          |
 | GET/POST                  | `/api/v1/autofix/status` / `.../enable-all`                                                     | Session/API Key                           | Workspace Autofix coverage + API-only fleet enable (no dashboard caller)                                                                                                                                                                          |
 | GET                       | `/api/v1/overview/autofix-*`                                                                    | Session/API Key                           | Autofix analytics (stats, timeseries, per-agent/provider/model)                                                                                                                                                                                   |
-| POST                      | `/api/v1/discovery/complete`                                                                    | Session/API Key                           | Best-effort self-hosted discovery submission forwarded to Peacock                                                                                                                                                                                 |
+| POST                      | `/api/v1/discovery/complete`                                                                    | Session/API Key                           | Best-effort self-hosted discovery submission forwarded to Peacock, with the telemetry `install_id` when telemetry is on                                                                                                                           |
 | GET/POST/DELETE           | `/api/v1/internal/error-pages*`                                                                 | Public (`x-internal-secret` header)       | Custom error-page config (Peacock CMS push API)                                                                                                                                                                                                   |
 | GET                       | `/api/v1/internal/crm-metrics*`                                                                 | Public (`x-internal-secret` header)       | **Cloud only.** Autofix-healed user cohort, pivot waitlist claims, and corporate signups, for the outreach CRM (`CRM_METRICS_SECRET`)                                                                                                             |
 | GET/PUT/DELETE            | `/api/v1/agents/:agentName/enabled-providers*`                                                  | Session/API Key                           | Per-agent provider enable/disable + impact preview                                                                                                                                                                                                |
@@ -454,6 +452,7 @@ Every resource belongs to a tenant; users only authenticate and (optionally) app
 | GET                       | `/api/v1/events`                                                                                | Session                                   | SSE real-time events                                                                                                                                                                                                                              |
 | GET                       | `/api/v1/github/stars`                                                                          | Public                                    | GitHub star count                                                                                                                                                                                                                                 |
 | GET                       | `/api/v1/version`                                                                               | Session/API Key                           | Running version + latest GitHub release for the self-hosted update badge (24h cache; off in cloud)                                                                                                                                                |
+| GET                       | `/api/v1/model-deprecations`                                                                    | Session/API Key                           | Deprecated models among the ones the tenant routes to or can pick: `{ items, routed }` with a level per model. Empty when the catalogue is disabled or not loaded                                                                                 |
 | GET                       | `/api/v1/me`                                                                                    | Session/API Key (tenant required)         | Identity probe for CLI/API clients: `{ tenantId, userId, authMethod, expiresAt }`; env `API_KEY` gets 401                                                                                                                                         |
 | POST                      | `/api/v1/cli/authorize`                                                                         | Session only                              | Browser side of `mnfst login`: mints a PKCE-bound short-lived code                                                                                                                                                                                |
 | POST/DELETE               | `/api/v1/cli/token`                                                                             | Public (code + verifier) / API Key        | Exchange the code for a `cli` PAT; DELETE revokes the calling PAT on logout                                                                                                                                                                       |
@@ -476,6 +475,7 @@ See `packages/backend/.env.example` for all variables. Key ones:
 - `BETTER_AUTH_URL` — Base URL for Better Auth. Default: `http://localhost:{PORT}`
 - `FRONTEND_PORT` — Extra trusted origin port for Better Auth.
 - `MCP_ENABLED` — Set `false` to run without the remote MCP server. MCP needs an HTTPS `BETTER_AUTH_URL` (loopback HTTP is fine in dev) because `@better-auth/mcp` validates its protected-resource URL as the plugin is built; a plain-HTTP LAN or tailnet origin turns MCP off **automatically**, so this variable is only for switching it off on an install that could otherwise serve it. See [Remote MCP server](#remote-mcp-server).
+- `SIGNUPS_ENABLED` — `true`/`false`: whether new accounts may register. Unset, it follows the mode: open in cloud, **closed in self-hosted** (discussion #2715). Enforced by a Better Auth `user.create.before` hook (`auth/signup-policy.ts`), so email sign-up and first-time social login are refused alike (OAuth lands on `/login?error=SIGNUPS_DISABLED`); the first user is always allowed so the setup wizard still creates the admin. Not `emailAndPassword.disableSignUp`, which would also block the wizard's `signUpEmail()`. `GET /api/v1/setup/status` carries `signupsEnabled`; the login page hides its "Sign up" link and `/register` shows a closed notice.
 - `API_KEY` — Secret for programmatic API access (X-API-Key header).
 - `CLI_TOKEN_TTL_DAYS` — Sliding TTL in days for CLI-minted tokens (`mnfst login`); every authenticated request pushes the expiry out again. Default: `30`
 - `CLI_TOKEN_ABSOLUTE_TTL_DAYS` — Hard ceiling in days from issuance for CLI-minted tokens; the sliding TTL never outlives it. Default: `90`
@@ -485,6 +485,7 @@ See `packages/backend/.env.example` for all variables. Key ones:
 - `RUN_MIGRATIONS_ON_BOOT` — Whether the app runs pending migrations at startup. Default: `true`; set `false` for multi-replica deploys where only one instance should migrate.
 - `MANIFEST_MIGRATION_FORCE` — Set `1` to let the tenant-scoping migrations (`1792500000000`, `1792600000000`) delete pre-tenant rows with a NULL `tenant_id` instead of aborting boot with instructions. One-off upgrade escape hatch; never set it permanently.
 - `MODELPARAMS_API_URL` / `MODELPARAMS_API_DISABLED` — Live refresh of the modelparams provider-parameter catalog (`routing-core/provider-param-spec.service.ts`) from `https://modelparams.dev/api/v1/models.json`, fire-and-forget on boot. Override the URL, or set `DISABLED=true` to stay on the vendored `modelparams` package data (air-gapped installs).
+- `MODEL_DEPRECATIONS_URL` / `MODEL_DEPRECATIONS_DISABLED`: the model deprecation catalogue (`model-deprecations/model-deprecation-catalog.service.ts`), one public JSON file read from `https://manifest.build/models/catalog.json` at boot (not awaited) and about once a day, with a plain GET that sends nothing about the install. Override the URL, or set `DISABLED=true` for no fetch at all (air-gapped installs): with no catalogue the dashboard shows no deprecation tag and no notification. Cloud and self-hosted alike. See [Model deprecation notes](#model-deprecation-notes).
 - `MANIFEST_FRONTEND_DIR` / `MANIFEST_EMBEDDED` — Internal. Custom path to the built frontend (`common/utils/frontend-path.ts`), and a flag that skips the auto `bootstrap()` in `main.ts` when the backend is embedded by another process.
 - `ANNOUNCE_APP_URL` / `DOCTOR_TUTORIAL_URL` — Inputs to the release-announcement React Email template only; the sending tool lives outside this repo. Not read by the server.
 - `PLUGIN_OTLP_ENDPOINT` — Dead. Still listed in `.env.example` but no code reads it since OTLP ingest was removed; safe to delete.
@@ -522,7 +523,7 @@ See `packages/backend/.env.example` for all variables. Key ones:
 - `AUTOFIX_REPORT_ALL_4XX` — Set `true` to stream an agent's request-side 4xx (4xx except 401/402/403/429) to Phoenix's `POST /api/heal/observe` as evidence, carrying the full request body. Serves no fix and creates no heal attempt; it only lets Phoenix see the body that failed. Wider than the heal path in scope (not limited to `AUTOFIX_REPAIRABLE_STATUSES`) but **gated to agents with Autofix on** — `AutofixService.isActiveFor()`, the same per-agent flag that healing checks. Turning Autofix on is what consents to sending failing requests to the healing service; the check fails closed. Off by default: a second, deployment-level switch on top. Manifest persists nothing; the body is secret-scrubbed, capped at 256 KB, batched, and dropped under backpressure. Skipped when Autofix already reported the same failure via `/api/heal`. See `routing/autofix/observation-reporter.ts`.
 - `REQUEST_RECORDING_STORAGE` / `REQUEST_RECORDING_FILESYSTEM_PATH` / `REQUEST_RECORDING_S3_*` / `REQUEST_RECORDING_RETENTION_DAYS` — Provider Attempt body recording storage + retention. See [Request Recording](#request-recording-provider-attempt-bodies).
 - `CREDITS_BASE_URL` / `CREDITS_MASTER_KEY` / `CREDITS_AUTO_PROVISION_ALLOWLIST` / `CREDITS_GEMINI_FREE_MAX_BUDGET` — Managed free providers (e.g. Gemini Free) via the credits gateway (default base URL `https://credits.manifest.build`; free-provider budget default `10`).
-- `STRIPE_SECRET_KEY` / `STRIPE_WEBHOOK_SECRET` / `STRIPE_PRO_PRICE_ID` — Billing (cloud only). See `packages/backend/src/billing/`.
+- `STRIPE_SECRET_KEY` / `STRIPE_WEBHOOK_SECRET` / `STRIPE_PRO_PRICE_ID` — Billing (cloud only). See `packages/backend/src/billing/`. The Stripe account belongs to Buddyweb since 2026-11-30. The Pro price is tax-exclusive: Checkout runs with Stripe Tax on, collects the billing address and lets a business enter its VAT number (`billing/checkout-session-params.ts`, passed as the plugin's `getCheckoutSessionParams`), and the dashboard shows "+ tax" next to every price. The webhook endpoint is `${BETTER_AUTH_URL}/api/auth/stripe/webhook`; the plugin acts on `checkout.session.completed` and `customer.subscription.created` / `.updated` / `.deleted`. Subscribers moved from the former account (MNFST, Inc.) without doing anything: Stripe copied their customers and cards to the Buddyweb account under the same `cus_…` ids, migration `1803300000000-DetachFormerStripeAccount` (cloud only; `npm run billing:migrate-stripe-account` previews it) kept `user.stripeCustomerId` for users with a paid subscription, cleared it for everyone else, and turned the old paid rows into `legacy_grace` (`LEGACY_GRACE_STATUS`), which keeps the tenant on Pro until `periodEnd`. `npm run billing:transfer-subscriptions -- <export.csv>` (`billing/subscription-transfer.ts`, dry run unless `--apply --account=acct_…`) then created each subscription on the Buddyweb account: same customer, the Pro price (it refuses to run if that price differs from what the subscriber paid), no automatic tax, and `trial_end` on the old renewal date so the first charge falls on the same day. better-auth's webhook records them by `stripeCustomerId`, `PlanService` prefers them over the `legacy_grace` rows, and the `manifest_account_transfer` metadata key suppresses the "subscription confirmed" email.
 - `PLAN_LIMIT_FREE_REQUESTS` / `PLAN_LIMIT_PRO_REQUESTS` / `PLAN_REQUEST_QUOTA_RESET_AT` — Per-plan request quotas enforced by `plan.service.ts`. The Cloud Free plan ended on 2026-11-02: `free` is the plan id of a tenant without a subscription, its default allowance is `0` (`FREE_PLAN_REQUESTS_PER_MONTH` in `packages/shared/src/plan-limits.ts`), so every `/v1` request from it is refused with M204 "Subscription required" before any provider is contacted. A positive `PLAN_LIMIT_FREE_REQUESTS` or a per-tenant `tenants.limit_overrides.requestsPerMonth` still grants an allowance (case-by-case extensions).
 
 ## Domain Terminology
@@ -641,6 +642,21 @@ send one aggregate usage report per 24h to `TELEMETRY_ENDPOINT` (default
   `{command, ok, duration_ms, agent_runtime?, at}`. Same
   `MANIFEST_TELEMETRY_DISABLED=1` opt-out.
 - Runtime: `platform` (`process.platform`), `arch` (`process.arch`)
+- Depth fields, built by `DepthAggregatesService` and sent as one group (all
+  or none: if a query fails the group is left out, never filled with zeros):
+  `deployment` (hosting platform read from the markers it sets, a name from
+  `DEPLOYMENTS` in `deployment.ts`: `railway`, `kubernetes`, `docker`, `bare`…;
+  never a marker's value), `users_total` / `users_active_24h` (accounts, and
+  accounts whose agents routed a request in the window), `latency_ms_p50` /
+  `latency_ms_p95` (successful requests; `null` when there were none),
+  `requests_by_outcome` (`success` / `fallback` / `healed` / `failed` /
+  `pending` / `cancelled`, in Peacock's classification order),
+  `errors_by_origin` (whitelisted to `ERROR_ORIGINS`; NULL → `"unknown"`,
+  anything else → `"other"`), `features_in_use`
+  (counts from config tables: fallback routes, header tiers, specificity and
+  complexity routing, Autofix, recording, spend alerts and limits, custom
+  providers, provider and subscription connections, email provider).
+  Peacock tells a report that carries the group by `deployment`.
 
 User-facing spec: https://manifest.build/llm-gateway/docs/self-hosted/#telemetry
 
@@ -648,17 +664,32 @@ User-facing spec: https://manifest.build/llm-gateway/docs/self-hosted/#telemetry
 message contents, model names, custom provider URLs, OAuth client IDs,
 raw IPs.
 
+**The discovery survey is separate from the report.** The list above is what
+the telemetry payload never carries. The one-time self-hosted discovery form
+(`discovery/`) is a different, optional submission that holds what a person
+typed in, an email included when they give one. When telemetry is on, it also
+carries the report's `install_id`, so Peacock can read the answers next to that
+install's usage. With telemetry off it goes out without the id. The form says
+so above its fields.
+
 **Opt-out**: `MANIFEST_TELEMETRY_DISABLED=1`. Also auto-disabled when
 `NODE_ENV !== 'production'` so dev instances never report.
 
-**Cadence**: `@Cron(CronExpression.EVERY_HOUR)` fires once an hour but
-short-circuits unless the last send was ≥24h ago (and the first-send jitter
-window has elapsed). Hourly tick + timestamp check beats a daily cron
-because it survives restarts without missing windows.
+**Cadence**: an install that has never reported sends its first report one
+minute after boot (a one-off timer in `TelemetryService`, armed again on
+each boot until a report goes through), so short-lived installs are still
+counted. The cron stands down while that timer is pending. After that, `@Cron(CronExpression.EVERY_HOUR)`
+fires once an hour but short-circuits unless the last send was ≥24h ago.
+Hourly tick + timestamp check beats a daily cron because it survives
+restarts without missing windows. `install_metadata.first_send_at` is a
+legacy column: it is no longer written or read.
 
-**Extending the payload**: bump `TELEMETRY_SCHEMA_VERSION` and add fields
-additively — the ingest (peacock-backend) rejects unknown `schema_version`
-values with 400, so downgrades stay safe.
+**Extending the payload**: add optional fields and keep `schema_version: 1`
+(a receiver feature-detects on presence). The ingest (peacock-backend)
+rejects unknown fields and any other `schema_version` with 400, so the field
+must be accepted there, with a plausibility bound, and deployed before the
+Manifest release that sends it. Fields added together should travel together,
+so Peacock can tell which reports carry them.
 
 ## Error Monitoring (Sentry, opt-in)
 
@@ -696,6 +727,7 @@ configuration simply leaves it unset by default.
 - **Better Auth database**: Uses a `pg.Pool` instance passed directly to `betterAuth({ database: pool })`. See `packages/backend/src/auth/auth.instance.ts`.
 - **PostgreSQL container**: `docker run -d --name postgres_db -e POSTGRES_USER=myuser -e POSTGRES_PASSWORD=mypassword -e POSTGRES_DB=mydatabase -p 5432:5432 postgres:16`
 - **Validation**: Global `ValidationPipe` with `whitelist: true`, `forbidNonWhitelisted: true`. Explicit `@Type()` decorators on numeric DTO fields.
+- **Routing cache sync across instances**: `RoutingCacheService` (tiers, providers, keys, header tiers, specificity, model params) and the discovered-model cache live in each process's memory with a 2-min TTL. Every `invalidateAgent` / `invalidateTenant` is also appended to the `cache_invalidations` table by `RoutingCacheSyncService`, which every instance polls once a second, so the proxy on every instance picks up a routing write within ~1s. Management surfaces that resolve the agent through `ResolveAgentService.resolve()` (uncached) read their own writes: `RoutingCacheFlushInterceptor` (global) holds a mutating response until its invalidations are committed (the MCP controller, which writes its own response, flushes explicitly), and the resolver catches up on the feed first. Route any new routing-config write through `invalidateAgent` / `invalidateTenant`, never a local-only cache delete.
 - **Agent key auth caching**: `AgentKeyAuthGuard` caches verified API-key context in-memory for 5 minutes, but checks that the key row is still active on every request so rotation and deletion apply across replicas immediately.
 - **Database migrations**: TypeORM migrations are version-controlled in `src/database/migrations/`. `synchronize` is permanently `false`. Migrations auto-run on boot by default, gated by `RUN_MIGRATIONS_ON_BOOT` (default `true`; disable for multi-replica deploys). `migrationsTransactionMode` is `'each'` (one transaction per migration, not one for the whole run) because some `agent_messages` index migrations run `CONCURRENTLY`, which PostgreSQL forbids inside a shared transaction. The CLI DataSource is at `src/database/datasource.ts`. Better Auth manages its own tables separately via `ctx.runMigrations()`.
 - **SSE**: `SseController` provides `/api/v1/events` for real-time dashboard updates.
@@ -772,7 +804,7 @@ The id is minted lazily by `InstallIdService.getOrCreate()` (exported from `Tele
 
 **Self-hosted consent is once, and rides on the per-agent enable.** On self-hosted, consent is remembered via `install_metadata.autofix_consented_at` — a single nullable column on the existing telemetry singleton. Consent is recorded by **any** enable path: the per-agent `PATCH …/autofix` with `enabled: true` (a disable never mints it), the enable-all endpoint, and the Autofix switch on first agent creation. The singleton row is upserted, minting an `install_id` if telemetry never did — so consent alone never starts telemetry.
 
-**The sidebar carries no Autofix card.** The Autofix enablement card duplicated what notifications already cover, and the cards promoting the self-healing product are gone. The sidebar carries no announcement card at all. The per-harness **Settings** toggle (`SettingsAutofixSection.tsx`) is the enablement path in the dashboard.
+**The sidebar carries no Autofix card, and the notification bell carries no "Autofix is inactive" items.** Neither surface nags about Autofix, and the cards promoting the self-healing product are gone. The sidebar carries no announcement card at all. The per-harness **Settings** toggle (`SettingsAutofixSection.tsx`) is the enablement path in the dashboard.
 
 `POST /api/v1/autofix/enable-all` remains as an API-level fleet backfill (no dashboard caller): it runs `UPDATE agents SET autofix_enabled = true` for every live, non-playground agent in the tenant (**including any previously turned off**), invalidates the per-tenant config cache, records consent, and returns the refreshed workspace status. Soft-deleted agents are left alone so resurrecting one doesn't silently arrive with Autofix on.
 
@@ -781,6 +813,16 @@ The id is minted lazily by `InstallIdService.getOrCreate()` (exported from `Tele
 **Endpoints:** `GET/PATCH /api/v1/routing/:agentName/autofix` → `{ enabled, consented }`; `GET /api/v1/autofix/status`; `POST /api/v1/autofix/enable-all`.
 
 **Env:** `AUTOFIX_HEALING_API_KEY` (sent as `x-api-key`; cloud only — self-hosted sends its install id instead), `AUTOFIX_GLOBAL_ENABLED` (`false` disables Autofix everywhere, and is the hard opt-out; default on), `AUTOFIX_TIMEOUT_MS` (per heal call, default `10000`), `AUTOFIX_REPAIRABLE_STATUSES` (default `400,404,422`). The healer URL is the `AUTOFIX_URL` constant, not an env var.
+
+## Model deprecation notes
+
+When a provider deprecates a model or schedules its shutdown, the dashboard shows a small tag next to the model's name, and the header bell lists the models a harness still routes to once the shutdown is imminent or has passed. In-app only: no email, no database table, no migration.
+
+- **Data**: a public JSON catalogue, `https://manifest.build/models/catalog.json` (version 1: `{ version, generated_at, imminent_days, providers[{ slug, name, aliases, url }], models[{ provider, model, outcome, announced_on, shutdown_on, replacement, url }] }`). `ModelDeprecationCatalogService` (`model-deprecations/`) keeps it in memory: fetched at boot without blocking startup, then on an hourly tick that only refetches a copy older than 23 hours (so a failed fetch is retried within the hour), one shared in-flight request, `If-None-Match` with a 304 short-circuit, 10 s timeout, 4 MB cap enforced while streaming. The document is parsed and validated before the swap; an unknown `version` or an invalid document is rejected, the last good copy is kept, and one warning is logged per outage. There is **no bundled seed**: with no catalogue every lookup answers null and the feature shows nothing. The request is a plain GET that sends nothing about the install. Env: `MODEL_DEPRECATIONS_URL`, `MODEL_DEPRECATIONS_DISABLED`.
+- **Matching** (`model-deprecation-matcher.ts`): the gateway provider id is resolved through the registry (`PROVIDER_BY_ID_OR_ALIAS`, then `normalizeProviderName`), and its id and aliases are looked up in the catalogue's `providers[].aliases`. **No provider mapping is hard-coded in the gateway.** Model ids are compared whole, case-insensitively, after stripping only what the gateway adds: the `-subscription` suffix, and for OpenRouter a `:free` / `:nitro` style variant when the exact id is not listed. Never across providers, never on a stripped date or version: a wrong warning is worse than a missing one.
+- **Level** (`model-deprecation-level.ts`), against today's UTC date: `retired` (outcome `fails`, shutdown reached), `redirected` (outcome `redirected`, no shutdown date or reached), `imminent` (shutdown within the catalogue's `imminent_days`, inclusive), `scheduled` (later), `deprecated` (outcome `fails`, no date).
+- **Endpoint**: `GET /api/v1/model-deprecations` → `{ items, routed }` (`ModelDeprecationsService.getForTenant`). `items` is every deprecated `(provider, model)` among the tenant's stored routes and discovered models, keyed by the ids the gateway uses, so the frontend looks tags up without redoing the matching. `routed` is one entry per **live** routing rule pointing at a deprecated model (`agent`, `agent_display_name`, `where` = `tier` / `specificity` / `header`, `where_name`, `role`); liveness mirrors `ResolveService` (default tier or scoring tiers depending on `complexity_routing_enabled`, active specificity rows, enabled header tiers). With no tenant or no catalogue it answers empty without a query. Any future CLI or MCP exposure must call the same service.
+- **Frontend**: `services/model-deprecations-store.ts` holds the response (refreshed by the bell on its own cadence) and exposes `getDeprecation(provider, model)`; `components/ModelDeprecationTag.tsx` renders the tag in the routing primary chip, fallbacks, header tiers and the model picker; `NotificationBell.tsx` lists `routed` entries whose level is `imminent` or `retired`, one item per (agent, provider, model, level), read state in the `manifest_notif_read` localStorage set. The bell carries no Autofix items.
 
 ## Providers & Models
 

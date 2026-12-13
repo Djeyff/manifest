@@ -7,23 +7,29 @@ import {
   createUniqueId,
   onCleanup,
   onMount,
+  createResource,
   Show,
 } from 'solid-js';
 import SocialButtons from '../components/SocialButtons.jsx';
+import SignupsClosed from '../components/SignupsClosed.jsx';
 import PlanPicker, { type PlanId } from '../components/PlanPicker.jsx';
 import { authClient } from '../services/auth-client.js';
 import { appendSearch } from '../services/auth-redirects.js';
 import { getLastAuthMethod, setLastAuthMethod } from '../services/last-auth-method.js';
-import { checkIsSelfHosted, checkSocialProviders } from '../services/setup-status.js';
+import {
+  checkIsSelfHosted,
+  checkSignupsEnabled,
+  checkSocialProviders,
+} from '../services/setup-status.js';
 import { getBillingStatus } from '../services/api/billing.js';
 import { markPlanChosen } from '../services/plan-selection.js';
-import { formatBillingPrice } from '../services/billing-display.js';
+import { formatBillingPrice, PRICE_TAX_SUFFIX } from '../services/billing-display.js';
 import { toast } from '../services/toast-store.js';
 import { markDiscoveryPending } from '../services/discovery.js';
 
 const RESEND_COOLDOWN_SECONDS = 60;
 
-const Register: Component = () => {
+const RegisterForm: Component = () => {
   const [name, setName] = createSignal('');
   const [email, setEmail] = createSignal('');
   const [password, setPassword] = createSignal('');
@@ -343,7 +349,7 @@ const Register: Component = () => {
             </h1>
             <p class="auth-header__subtitle">
               {searchParams.context === 'login'
-                ? 'Manifest Cloud is $19/month. The self-hosted gateway is free.'
+                ? `Manifest Cloud is $19/month${PRICE_TAX_SUFFIX}. The self-hosted gateway is free.`
                 : "Monitor your AI harnesses' costs and usage"}
             </p>
           </div>
@@ -359,6 +365,27 @@ const Register: Component = () => {
         </Show>
       </Show>
     </>
+  );
+};
+
+/**
+ * Closed sign-ups (`SIGNUPS_ENABLED=false`, the self-hosted default) replace the
+ * form with a notice. The plan step stays reachable for a signed-in user: it
+ * runs after sign-up.
+ */
+const Register: Component = () => {
+  const [signupsEnabled] = createResource(checkSignupsEnabled);
+  const [searchParams] = useSearchParams();
+  const location = useLocation();
+  const session = authClient.useSession();
+  const signedInPlanStep = () => searchParams.step === 'plan' && !!session()?.data?.user;
+  return (
+    <Show
+      when={signupsEnabled() !== false || signedInPlanStep()}
+      fallback={<SignupsClosed loginHref={appendSearch('/login', location.search)} />}
+    >
+      <RegisterForm />
+    </Show>
   );
 };
 

@@ -125,6 +125,8 @@ describe('Discovery page', () => {
     expect(screen.getByRole('button', { name: 'How big is your company?' })).toBeDefined();
     expect(screen.getByText('Continue')).toBeDefined();
     expect(screen.getByText('Skip')).toBeDefined();
+    // Says up front that the answers are linked to the anonymous usage report.
+    expect(screen.getByText(/we link your answers to it/)).toBeDefined();
     expect(mockNavigate).not.toHaveBeenCalled();
   });
 
@@ -186,7 +188,7 @@ describe('Discovery page', () => {
     );
     fireEvent.click(screen.getByText('Other'));
     fireEvent.click(screen.getByRole('button', { name: 'How big is your company?' }));
-    fireEvent.click(screen.getByText('1–20'));
+    fireEvent.click(screen.getByText('Just me'));
     fireEvent.submit(container.querySelector('form')!);
 
     await waitFor(() => {
@@ -194,7 +196,7 @@ describe('Discovery page', () => {
         name: 'Seb',
         email: 'seb@example.com',
         projectType: 'other',
-        companySize: '1-20',
+        companySize: '1',
       });
     });
   });
