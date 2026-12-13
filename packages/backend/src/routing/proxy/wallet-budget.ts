@@ -354,6 +354,7 @@ export interface RouteHopCandidate {
 const ALIBABA_FAMILY_PROVIDERS = new Set(['alibaba', 'qwen', 'dashscope', 'alibaba-coding-plan']);
 const MINIMAX_FAMILY_PROVIDERS = new Set(['minimax', 'minimax-coding-plan']);
 const ZAI_FAMILY_PROVIDERS = new Set(['zai', 'glm']);
+const OPENAI_FAMILY_PROVIDERS = new Set(['openai', 'chatgpt', 'codex']);
 const ZAI_MAX_KEY_LABELS = new Set(['rcr', 'ccr', 'main']);
 
 function normalizeToken(value: string | null | undefined): string {
@@ -374,6 +375,9 @@ function matchesWalletFamilyAlias(hop: RouteHopCandidate, pref: string): boolean
       label.endsWith(' mm') ||
       label.includes('minimax')
     );
+  }
+  if (pref === 'openai' || pref === 'chatgpt' || pref === 'codex') {
+    return OPENAI_FAMILY_PROVIDERS.has(provider) || label.includes('openai');
   }
   if (pref === 'zai-max' || pref === 'main') {
     return ZAI_FAMILY_PROVIDERS.has(provider) && ZAI_MAX_KEY_LABELS.has(label);
