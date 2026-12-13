@@ -166,13 +166,13 @@ describe('callerIsAllowlisted', () => {
   });
 
   it('admits the owner-answer pseudo-entry only with an owner trigger header', () => {
-    expect(
-      callerIsAllowlisted(allow, { agentName: 'architect', triggerHeader: 'owner-157' }),
-    ).toBe(true);
-    expect(callerIsAllowlisted(allow, { agentName: 'architect' })).toBe(false);
-    expect(callerIsAllowlisted(allow, { agentName: 'architect', triggerHeader: 'cron-digest' })).toBe(
-      false,
+    expect(callerIsAllowlisted(allow, { agentName: 'architect', triggerHeader: 'owner-157' })).toBe(
+      true,
     );
+    expect(callerIsAllowlisted(allow, { agentName: 'architect' })).toBe(false);
+    expect(
+      callerIsAllowlisted(allow, { agentName: 'architect', triggerHeader: 'cron-digest' }),
+    ).toBe(false);
   });
 
   it('never matches unknown callers', () => {
@@ -234,8 +234,12 @@ describe('evaluateWalletBudget', () => {
 
   it('admits allowlisted and owner-answer callers inside the night window', () => {
     expect(
-      evaluateWalletBudget(config, { day_usd: 1, week_usd: 2 }, { tierName: 'KaanAssistV2' }, INSIDE)
-        .allowed,
+      evaluateWalletBudget(
+        config,
+        { day_usd: 1, week_usd: 2 },
+        { tierName: 'KaanAssistV2' },
+        INSIDE,
+      ).allowed,
     ).toBe(true);
     expect(
       evaluateWalletBudget(
@@ -259,8 +263,12 @@ describe('evaluateWalletBudget', () => {
 
   it('admits under-line spend outside the window', () => {
     expect(
-      evaluateWalletBudget(config, { day_usd: 11.99, week_usd: 20 }, { agentName: 'architect' }, DAY)
-        .allowed,
+      evaluateWalletBudget(
+        config,
+        { day_usd: 11.99, week_usd: 20 },
+        { agentName: 'architect' },
+        DAY,
+      ).allowed,
     ).toBe(true);
   });
 });
@@ -409,6 +417,52 @@ describe('promotePreferredRouteHop (cross-provider header-tier hop promotion)', 
     });
   });
 
+  it('promotes OpenAI-family hops for an openai/chatgpt/codex preference (RET-1243)', () => {
+    const openaiHop = { provider: 'openai', model: 'gpt-5.1-codex', keyLabel: 'Default' };
+    const chatgptHop = { provider: 'chatgpt', model: 'gpt-5.1', keyLabel: 'Default' };
+    const codexHop = { provider: 'codex', model: 'gpt-5.1-codex', keyLabel: 'Default' };
+
+    expect(promotePreferredRouteHop(mmHop, [openaiHop, aliHop], 'openai')).toEqual({
+      ordered: [openaiHop, mmHop, aliHop],
+      promoted: true,
+    });
+
+    // Family alias: a chatgpt/codex provider is OpenAI-family too.
+    expect(promotePreferredRouteHop(mmHop, [chatgptHop, zaiMainHop], 'openai')).toEqual({
+      ordered: [chatgptHop, mmHop, zaiMainHop],
+      promoted: true,
+    });
+
+    expect(promotePreferredRouteHop(mmHop, [codexHop, zaiMainHop], 'openai')).toEqual({
+      ordered: [codexHop, mmHop, zaiMainHop],
+      promoted: true,
+    });
+
+    // The aliases resolve to the same family in either direction.
+    expect(promotePreferredRouteHop(mmHop, [openaiHop, zaiMainHop], 'chatgpt')).toEqual({
+      ordered: [openaiHop, mmHop, zaiMainHop],
+      promoted: true,
+    });
+
+    expect(promotePreferredRouteHop(mmHop, [openaiHop, zaiMainHop], 'codex')).toEqual({
+      ordered: [openaiHop, mmHop, zaiMainHop],
+      promoted: true,
+    });
+  });
+
+  it('never promotes an OpenAI hop for a non-OpenAI preference', () => {
+    const openaiHop = { provider: 'openai', model: 'gpt-5.1-codex', keyLabel: 'Default' };
+    expect(promotePreferredRouteHop(mmHop, [openaiHop, zaiMainHop], 'minimax')).toEqual({
+      ordered: [mmHop, openaiHop, zaiMainHop],
+      promoted: false,
+    });
+    // `zai-max` promotes the Z.AI hop, never the OpenAI one.
+    const zaiResult = promotePreferredRouteHop(mmHop, [openaiHop, zaiMainHop], 'zai-max');
+    expect(zaiResult.promoted).toBe(true);
+    expect(zaiResult.ordered[0]).toEqual(zaiMainHop);
+    expect(zaiResult.ordered.indexOf(openaiHop)).toBe(2);
+  });
+
   it('returns promoted=false when primary already matches or when preferred provider is not in the tier chain', () => {
     expect(promotePreferredRouteHop(mmHop, [aliHop], 'minimax')).toEqual({
       ordered: [mmHop, aliHop],
@@ -433,12 +487,10 @@ describe('walletBudgetMessage', () => {
 
   it('names the wallet, rule, and spend vs line for the caps', () => {
     expect(
-      walletBudgetMessage(
-        'main',
-        { allowed: false, rule: 'daily_cap', detail: 'x' },
-        config,
-        { day_usd: 12, week_usd: 20 },
-      ),
+      walletBudgetMessage('main', { allowed: false, rule: 'daily_cap', detail: 'x' }, config, {
+        day_usd: 12,
+        week_usd: 20,
+      }),
     ).toEqual({
       metric: 'main wallet daily cap',
       used: '12.00 USD',
@@ -446,12 +498,10 @@ describe('walletBudgetMessage', () => {
       period: 'today (SDQ)',
     });
     expect(
-      walletBudgetMessage(
-        'main',
-        { allowed: false, rule: 'weekly_cap', detail: 'x' },
-        config,
-        { day_usd: 1, week_usd: 60 },
-      ),
+      walletBudgetMessage('main', { allowed: false, rule: 'weekly_cap', detail: 'x' }, config, {
+        day_usd: 1,
+        week_usd: 60,
+      }),
     ).toEqual({
       metric: 'main wallet weekly cap',
       used: '60.00 USD',
@@ -462,12 +512,10 @@ describe('walletBudgetMessage', () => {
 
   it('names the window for night-window blocks', () => {
     expect(
-      walletBudgetMessage(
-        'main',
-        { allowed: false, rule: 'night_window', detail: 'x' },
-        config,
-        { day_usd: 1, week_usd: 2 },
-      ),
+      walletBudgetMessage('main', { allowed: false, rule: 'night_window', detail: 'x' }, config, {
+        day_usd: 1,
+        week_usd: 2,
+      }),
     ).toEqual({
       metric: 'main wallet night window',
       used: 'blocked',

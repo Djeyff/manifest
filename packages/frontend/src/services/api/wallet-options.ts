@@ -54,6 +54,8 @@ const PLAN_BY_NAME: Record<string, string> = {
   MAIN: 'Z.AI Max',
   MM: 'MiniMax',
   BACKUP: 'Z.AI Pro',
+  // OpenAI subscription wallet (RET-1243).
+  OPENAI: 'OpenAI Sub',
 };
 
 /** Fallback plan label per provider id, used when the name is unknown. */
@@ -61,6 +63,8 @@ const PLAN_BY_PROVIDER: Record<string, string> = {
   'zai-max': 'Z.AI Max',
   'zai-pro': 'Z.AI Pro',
   minimax: 'MiniMax',
+  // OpenAI subscription wallet (RET-1243).
+  openai: 'OpenAI',
 };
 
 /** Strip a decorated name (`MM · minimax`) down to its base name. */
@@ -104,7 +108,10 @@ export function canonicalKeyLabel(option: WalletOption): string | undefined {
 }
 
 /** True when the wallet can serve the given provider id. */
-export function walletServesProvider(option: WalletOption, providerId: string | undefined): boolean {
+export function walletServesProvider(
+  option: WalletOption,
+  providerId: string | undefined,
+): boolean {
   if (!providerId) return false;
   const wallet = option.provider.toLowerCase();
   const route = providerId.toLowerCase();
@@ -130,10 +137,12 @@ export async function fetchWalletOptions(): Promise<WalletOption[]> {
   }
   const body = (await res.json()) as QuotaBoardResponse;
   const wallets = body?.wallets ?? [];
-  return wallets
-    .map(toWalletOption)
-    // A wallet without a member key cannot be pinned to a route.
-    .filter((option) => option.key_labels.length > 0);
+  return (
+    wallets
+      .map(toWalletOption)
+      // A wallet without a member key cannot be pinned to a route.
+      .filter((option) => option.key_labels.length > 0)
+  );
 }
 
 /** Shared, short-lived cache so the board is fetched once per session burst. */

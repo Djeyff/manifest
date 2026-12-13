@@ -74,8 +74,7 @@ export interface WalletGateCallerContext {
 export type WalletBudgetRule = 'daily_cap' | 'weekly_cap' | 'night_window';
 
 export type WalletBudgetDecision =
-  | { allowed: true }
-  | { allowed: false; rule: WalletBudgetRule; detail: string };
+  { allowed: true } | { allowed: false; rule: WalletBudgetRule; detail: string };
 
 /** Default window timezone: Santo Domingo (UTC-4, no DST). */
 export const WALLET_NIGHT_WINDOW_DEFAULT_OFFSET_MINUTES = -240;
@@ -222,7 +221,10 @@ export function inNightWindow(now: Date, window: WalletBudgetNightWindow): boole
 }
 
 /** UTC instant the current SDQ day opened (fixed offset, no DST). */
-export function dayWindowStart(now: Date, offsetMinutes = WALLET_NIGHT_WINDOW_DEFAULT_OFFSET_MINUTES): Date {
+export function dayWindowStart(
+  now: Date,
+  offsetMinutes = WALLET_NIGHT_WINDOW_DEFAULT_OFFSET_MINUTES,
+): Date {
   const shifted = now.getTime() + offsetMinutes * 60_000;
   return new Date(Math.floor(shifted / 86_400_000) * 86_400_000 - offsetMinutes * 60_000);
 }
@@ -252,7 +254,10 @@ export function isOwnerAnswerTrigger(triggerHeader: string | null | undefined): 
  * (case-insensitively) the caller's tier or agent name, or when the entry is
  * the `owner-answer` pseudo-entry and the request carries an owner trigger.
  */
-export function callerIsAllowlisted(allow: string[] | null | undefined, caller: WalletGateCallerContext): boolean {
+export function callerIsAllowlisted(
+  allow: string[] | null | undefined,
+  caller: WalletGateCallerContext,
+): boolean {
   if (!allow || allow.length === 0) return false;
   const tier = (caller.tierName ?? '').trim().toLowerCase();
   const agent = (caller.agentName ?? '').trim().toLowerCase();
@@ -336,9 +341,7 @@ export function promotePreferredWallet<K extends StickyWalletCandidate>(
   if (idx === -1) {
     idx = keys.findIndex(
       (k) =>
-        isEligible(k) &&
-        typeof k.provider === 'string' &&
-        k.provider.trim().toLowerCase() === pref,
+        isEligible(k) && typeof k.provider === 'string' && k.provider.trim().toLowerCase() === pref,
     );
   }
   if (idx <= 0) return keys;
@@ -355,6 +358,12 @@ const ALIBABA_FAMILY_PROVIDERS = new Set(['alibaba', 'qwen', 'dashscope', 'aliba
 const MINIMAX_FAMILY_PROVIDERS = new Set(['minimax', 'minimax-coding-plan']);
 const ZAI_FAMILY_PROVIDERS = new Set(['zai', 'glm']);
 const ZAI_MAX_KEY_LABELS = new Set(['rcr', 'ccr', 'main']);
+/**
+ * OpenAI subscription family (RET-1243): the `openai` wallet also serves the
+ * ChatGPT and Codex provider ids, so `x-manifest-preferred-wallet: openai`
+ * promotes any OpenAI-family hop cleanly.
+ */
+const OPENAI_FAMILY_PROVIDERS = new Set(['openai', 'chatgpt', 'codex']);
 
 function normalizeToken(value: string | null | undefined): string {
   return typeof value === 'string' ? value.trim().toLowerCase() : '';
@@ -380,6 +389,9 @@ function matchesWalletFamilyAlias(hop: RouteHopCandidate, pref: string): boolean
   }
   if (pref === 'zai-pro' || pref === 'backup') {
     return ZAI_FAMILY_PROVIDERS.has(provider) && label.includes('backup');
+  }
+  if (pref === 'openai' || pref === 'chatgpt' || pref === 'codex') {
+    return OPENAI_FAMILY_PROVIDERS.has(provider) || label.includes('openai');
   }
   return false;
 }
@@ -478,8 +490,7 @@ export function preferredWalletHeaderValue(
   headers: Record<string, unknown> | undefined | null,
 ): string | null {
   if (!headers) return null;
-  const raw =
-    headers['x-manifest-preferred-wallet'] ?? headers['X-Manifest-Preferred-Wallet'];
+  const raw = headers['x-manifest-preferred-wallet'] ?? headers['X-Manifest-Preferred-Wallet'];
   if (typeof raw !== 'string' || !raw.trim()) return null;
   return raw.trim();
 }

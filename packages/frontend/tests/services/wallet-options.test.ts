@@ -132,6 +132,46 @@ describe('wallet -> key mapping', () => {
   });
 });
 
+describe('OpenAI subscription wallet labels (RET-1243)', () => {
+  const openaiBoard: QuotaBoardResponse = {
+    wallets: [
+      {
+        wallet_id: 'w-openai',
+        name: 'OpenAI',
+        color: 'sky',
+        provider: 'openai',
+        keys: [{ label: 'Default', provider: 'openai' }],
+      },
+    ],
+  };
+
+  it('labels the OpenAI wallet without breaking the existing wallet labels', () => {
+    expect(walletDisplayName('OpenAI', 'openai')).toBe('OpenAI (OpenAI Sub)');
+    // Unknown name still falls back to the provider plan label.
+    expect(walletDisplayName('SPARE', 'openai')).toBe('SPARE (OpenAI)');
+    // Existing labels are untouched.
+    expect(walletDisplayName('MAIN', 'zai')).toBe('MAIN (Z.AI Max)');
+    expect(walletDisplayName('MM', 'minimax')).toBe('MM (MiniMax)');
+    expect(walletDisplayName('BACKUP', 'zai')).toBe('BACKUP (Z.AI Pro)');
+  });
+
+  it('maps the live OpenAI wallet into a picker option', async () => {
+    mockFetch(200, openaiBoard);
+    const options = await fetchWalletOptions();
+    expect(options).toHaveLength(1);
+    expect(options[0]!.wallet_id).toBe('w-openai');
+    expect(options[0]!.provider).toBe('openai');
+    expect(options[0]!.display_name).toBe('OpenAI (OpenAI Sub)');
+    expect(canonicalKeyLabel(options[0]!)).toBe('Default');
+  });
+
+  it('offers the OpenAI wallet for an openai route', async () => {
+    mockFetch(200, openaiBoard);
+    const options = await fetchWalletOptions();
+    expect(walletOptionsForProvider(options, 'openai').map((o) => o.name)).toEqual(['OpenAI']);
+  });
+});
+
 describe('wallet -> provider matching', () => {
   const options = board.wallets!.map(toWalletOption);
 
