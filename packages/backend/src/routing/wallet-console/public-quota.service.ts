@@ -817,7 +817,7 @@ export class PublicQuotaService {
     const dayResetsAt =
       typeof decision?.own_day_flip_at === 'string'
         ? decision.own_day_flip_at
-        : nextUtcClockIso(nowMs, 10, 5);
+        : nextAnchorClockIso(nowMs, openaiEntry?.weekly_reset_at ?? null, 10, 5);
 
     return {
       name: 'OPENAI',
@@ -1389,8 +1389,8 @@ export class PublicQuotaService {
   }
 }
 
-/** Next upcoming occurrence of `hourUtc:minUtc` strictly after `nowMs`, as ISO UTC. */
-function nextUtcClockIso(nowMs: number, hourUtc: number, minUtc: number): string {
+/** Next upcoming occurrence of `hourUtc:minUtc:secUtc` strictly after `nowMs`, as ISO UTC. */
+function nextUtcClockIso(nowMs: number, hourUtc: number, minUtc: number, secUtc = 0): string {
   const d = new Date(nowMs);
   const candidate = Date.UTC(
     d.getUTCFullYear(),
@@ -1398,8 +1398,28 @@ function nextUtcClockIso(nowMs: number, hourUtc: number, minUtc: number): string
     d.getUTCDate(),
     hourUtc,
     minUtc,
-    0,
+    secUtc,
     0,
   );
   return new Date(candidate > nowMs ? candidate : candidate + 86_400_000).toISOString();
+}
+
+/**
+ * Next daily reset synced to the wallet's own weekly reset time-of-day
+ * (e.g. OpenAI weekly reset at 21:43:25Z -> daily reset at 21:43:25Z = 5:43 PM SDQ).
+ */
+function nextAnchorClockIso(
+  nowMs: number,
+  anchorIso: string | null,
+  fallbackHourUtc: number,
+  fallbackMinUtc: number,
+): string {
+  if (anchorIso) {
+    const ms = Date.parse(anchorIso);
+    if (Number.isFinite(ms)) {
+      const a = new Date(ms);
+      return nextUtcClockIso(nowMs, a.getUTCHours(), a.getUTCMinutes(), a.getUTCSeconds());
+    }
+  }
+  return nextUtcClockIso(nowMs, fallbackHourUtc, fallbackMinUtc);
 }

@@ -102,7 +102,7 @@ function rowTimestamp(runsDir: string, taskId: string, model: string): number | 
   }
 }
 
-/** Read the Gemini counter from the RET-808 run ledger. Never throws. */
+/** Read the Gemini / Antigravity counter (prefers live antigravity-usage.json, falls back to RET-808 ledger.csv). Never throws. */
 export function readGeminiCounter(
   nowMs: number = Date.now(),
   ledgerPath: string = geminiLedgerPath(),
@@ -117,6 +117,29 @@ export function readGeminiCounter(
     available: false,
     note: null,
   };
+  // Prefer live Antigravity usage JSON in the same directory when present & valid.
+  const agyJsonPath = join(ledgerPath.replace(/\/[^/]+$/, ''), 'antigravity-usage.json');
+  if (existsSync(agyJsonPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(agyJsonPath, 'utf8')) as Record<string, unknown>;
+      const today = typeof parsed.today === 'number' ? parsed.today : null;
+      const fiveH = typeof parsed.five_h === 'number' ? parsed.five_h : null;
+      const week = typeof parsed.week === 'number' ? parsed.week : null;
+      if (today !== null && fiveH !== null && week !== null) {
+        return {
+          today,
+          five_h: fiveH,
+          week,
+          last_run_at: typeof parsed.last_run_at === 'string' ? parsed.last_run_at : null,
+          runs_scanned: typeof parsed.runs_scanned === 'number' ? parsed.runs_scanned : week,
+          available: true,
+          note: 'Live Antigravity / Gemini turn counter (Google exposes no % quota API)',
+        };
+      }
+    } catch {
+      // Fall through to legacy ledger.csv.
+    }
+  }
   let raw: string;
   try {
     raw = readFileSync(ledgerPath, 'utf8');
