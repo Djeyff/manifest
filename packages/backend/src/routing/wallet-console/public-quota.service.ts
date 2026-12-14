@@ -865,6 +865,84 @@ export class PublicQuotaService {
 
   private geminiCard(nowMs: number): PublicQuotaWalletV2 {
     const counter = readGeminiCounter(nowMs);
+    const isAntigravity = Boolean(counter.available && counter.note?.includes('Antigravity'));
+
+    if (isAntigravity) {
+      const weeklyTarget = Math.max(
+        100,
+        Number(process.env.GEMINI_WEEKLY_TARGET_TURNS ?? '7000') || 7000,
+      );
+      const dailyTarget = Math.max(
+        50,
+        Number(process.env.GEMINI_DAILY_TARGET_TURNS ?? '1000') || 1000,
+      );
+      const weeklyUsedPct = round(Math.min(100, (counter.week / weeklyTarget) * 100), 2);
+      const weeklyLeftPct = round(Math.max(0, 100 - weeklyUsedPct), 2);
+      const todayAllocationPct = round((dailyTarget / weeklyTarget) * 100, 2); // e.g. 14.29%
+      const basePct = round(todayAllocationPct * 0.75, 2); // e.g. 10.72%
+      const reservePct = round(Math.max(0, todayAllocationPct - basePct), 2); // e.g. 3.57%
+      const todayUsedPct = round(
+        Math.min(todayAllocationPct, (counter.today / weeklyTarget) * 100),
+        2,
+      );
+      const todayLeftPctPts = round(Math.max(0, todayAllocationPct - todayUsedPct), 2);
+      const leftTodayPct =
+        todayAllocationPct > 0 ? round((todayLeftPctPts / todayAllocationPct) * 100, 2) : 0;
+      const dayResetsAt = nextUtcClockIso(nowMs, 10, 5);
+      // Next Monday 10:05Z for weekly rolling window anchor
+      const d = new Date(nowMs);
+      const daysToMon = (8 - d.getUTCDay()) % 7 || 7;
+      const weeklyResetsAt = new Date(
+        Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + daysToMon, 10, 5, 0, 0),
+      ).toISOString();
+
+      return {
+        name: 'GEMINI',
+        plan_name: 'Google AI / Antigravity',
+        source: 'google-ai-pro',
+        used_today_pct: todayUsedPct,
+        allowed_today_pct: todayAllocationPct,
+        base_pct: basePct,
+        reserve_today_pct: reservePct,
+        rollover_pct: 0,
+        day_resets_at: dayResetsAt,
+        five_h_used_pct: round(
+          Math.min(100, (counter.five_h / Math.max(1, dailyTarget * 0.6)) * 100),
+          2,
+        ),
+        five_h_resets_at: null,
+        five_h_rule: 'estimated from live Antigravity turns (Google exposes no % quota API)',
+        weekly_used_pct: weeklyUsedPct,
+        weekly_pct_left: weeklyLeftPct,
+        weekly_resets_at: weeklyResetsAt,
+        pace: null,
+        parked: false,
+        stale: false,
+        polled_at: counter.last_run_at,
+        limit_exposed: true,
+        counter: { today: counter.today, five_h: counter.five_h, week: counter.week },
+        note: `Est. budget from live Antigravity turns (${counter.today}/${dailyTarget} today · ${counter.week}/${weeklyTarget} wk)`,
+        display_name: 'GEMINI / Antigravity',
+        color: 'indigo',
+        published: true,
+        left_overall_pct: weeklyLeftPct,
+        left_overall: weeklyLeftPct,
+        today_allocation: todayAllocationPct,
+        today_used: todayUsedPct,
+        today_left: todayLeftPctPts,
+        left_today: todayLeftPctPts,
+        left_today_pct: leftTodayPct,
+        allocation_unit: 'percent',
+        reserve_locked: 0,
+        reserve_unlockable: reservePct,
+        state: 'running',
+        state_code: 'running',
+        unlocks_at: dayResetsAt,
+        last_reading_at: counter.last_run_at,
+        error: null,
+      };
+    }
+
     return {
       name: 'GEMINI',
       plan_name: PLAN_CHIP_BY_NAME.GEMINI,
