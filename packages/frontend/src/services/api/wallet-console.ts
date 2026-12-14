@@ -1,4 +1,4 @@
-import { fetchMutate } from './core';
+import { fetchJson, fetchMutate } from './core';
 import {
   loadLiveConsole,
   mapLoadBalancerResponse,
@@ -192,7 +192,11 @@ export interface LoadBalancerCard {
   weekly: { pct_left: number; resets_label?: string | null };
   priority: number;
   priority_hint?: string | null;
-  provider_state: { label: string; tone: 'ok' | 'warn' | 'danger' | 'neutral'; detail?: string | null };
+  provider_state: {
+    label: string;
+    tone: 'ok' | 'warn' | 'danger' | 'neutral';
+    detail?: string | null;
+  };
 }
 
 export interface LoadBalancerResponse {
@@ -339,6 +343,103 @@ export async function getWalletSettings(): Promise<WalletSettingsResponse> {
 
 export async function getLoadBalancer(): Promise<LoadBalancerResponse> {
   return mapLoadBalancerResponse(await loadLiveConsole());
+}
+
+export interface AdmissionProviderRow {
+  key: string;
+  label: string;
+  active_wallet: boolean;
+  in_flight: number;
+  target: number;
+  limit: number;
+  paced: boolean;
+  slot_gap_ms: number;
+}
+
+export interface AdmissionActiveHalt {
+  scope: 'label' | 'account';
+  name: string;
+  until_iso: string | null;
+  remaining_s: number | null;
+  reason: string | null;
+}
+
+export interface AdmissionOpenAiGates {
+  conc_enabled: boolean;
+  max_astra: number;
+  max_luna: number;
+  conc_wait_s: number;
+  budget_enabled: boolean;
+  pct_throttle: number;
+  throttle_ms: number;
+  pct_no_bg: number;
+  pct_owner_only: number;
+  pct_hard_stop: number;
+  throttled: number;
+  rejected_no_bg: number;
+  rejected_owner_only: number;
+  rejected_hard_stop: number;
+  conc_rejected: number;
+}
+
+export interface AdmissionMonitorSnapshot {
+  available: boolean;
+  fetched_at: string;
+  error: string | null;
+  service: string | null;
+  version: string | null;
+  uptime_s: number | null;
+  global: {
+    in_flight: number;
+    target: number;
+    ceiling: number;
+    voice_reserved_slots: number;
+    queue_waiting: {
+      voice: number;
+      owner: number;
+      default: number;
+      total: number;
+    };
+    queue_max: number;
+    queue_wait_max_ms: number;
+    held_429_now: number;
+    halted: boolean;
+    stop_active: boolean;
+    last_error_code: string | null;
+  } | null;
+  policy: {
+    enabled: boolean;
+    mtime_iso: string | null;
+    reloads: number;
+    error: string | null;
+  } | null;
+  providers: AdmissionProviderRow[];
+  openai_gates: AdmissionOpenAiGates | null;
+  active_halts: AdmissionActiveHalt[];
+  totals: {
+    admitted: number;
+    queued: number;
+    owner_admitted: number;
+    voice_admitted: number;
+    voice_queued: number;
+    voice_last_wait_ms: number;
+    voice_max_wait_ms: number;
+    rejected_queue_full: number;
+    rejected_queue_wait: number;
+    held_429: number;
+    held_429_released: number;
+    held_429_expired: number;
+    account_ration_rejected: number;
+    ration_prehalt_denied: number;
+    curfew_rejected: number;
+    psm_rejected: number;
+    ov_dedupe_hits: number;
+    ghost_blocked: number;
+  } | null;
+}
+
+export async function getAdmissionMonitor(): Promise<AdmissionMonitorSnapshot> {
+  return fetchJson<AdmissionMonitorSnapshot>('/wallet-console/admission');
 }
 
 export async function getDailyProgress(): Promise<ProgressResponse> {

@@ -20,6 +20,7 @@ import { canonicalWalletName, PublicQuotaService } from './public-quota.service'
 import { QuotaBoardService } from './quota-board.service';
 import { BudgetDailyService } from './budget-daily.service';
 import { SetWalletOverrideInput, WalletOverridesService } from './wallet-overrides.service';
+import { AdmissionMonitorService } from './admission-monitor.service';
 
 /**
  * Wallet console read/write API (RET-720).
@@ -37,6 +38,7 @@ export class WalletConsoleController {
     private readonly budgets: BudgetDailyService,
     private readonly publicQuota: PublicQuotaService,
     @Optional() private readonly overrides?: WalletOverridesService,
+    @Optional() private readonly admission?: AdmissionMonitorService,
   ) {}
 
   @Get('api/v1/wallets/:id/settings')
@@ -213,10 +215,7 @@ export class WalletConsoleController {
    */
   @Post('api/v1/wallet-console/overrides/undo/:auditId')
   @HttpCode(200)
-  async postUndoOverride(
-    @TenantCtx() ctx: TenantContext,
-    @Param('auditId') auditId: string,
-  ) {
+  async postUndoOverride(@TenantCtx() ctx: TenantContext, @Param('auditId') auditId: string) {
     this.assertEnabled();
     if (!ctx.tenantId || !this.overrides) throw new NotFoundException('Wallet not found');
     return this.overrides.undoOverride(ctx.tenantId, ctx.userId, auditId);
@@ -259,6 +258,13 @@ export class WalletConsoleController {
     } catch {
       return state;
     }
+  }
+
+  @Get('api/v1/wallet-console/admission')
+  async getAdmissionStatus(@TenantCtx() ctx: TenantContext) {
+    this.assertEnabled();
+    if (!ctx.tenantId || !this.admission) throw new NotFoundException('Wallet not found');
+    return this.admission.status(ctx.tenantId, ctx.userId);
   }
 
   @Get('api/v1/quota-board')

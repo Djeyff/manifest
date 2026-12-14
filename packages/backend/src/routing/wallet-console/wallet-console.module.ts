@@ -15,6 +15,7 @@ import { QuotaBoardService } from './quota-board.service';
 import { BudgetDailyService } from './budget-daily.service';
 import { PublicQuotaController } from './public-quota.controller';
 import { PublicQuotaService } from './public-quota.service';
+import { AdmissionMonitorService } from './admission-monitor.service';
 
 /**
  * Wallet console module (RET-720): owner-only settings + quota board +
@@ -48,6 +49,7 @@ import { PublicQuotaService } from './public-quota.service';
     QuotaBoardService,
     BudgetDailyService,
     PublicQuotaService,
+    AdmissionMonitorService,
   ],
   exports: [WalletConsoleService, WalletOverridesService],
 })

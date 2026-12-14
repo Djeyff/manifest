@@ -8,6 +8,7 @@ vi.mock('@solidjs/meta', () => ({
 
 const mockGetWalletConsoleAccess = vi.fn();
 const mockGetLoadBalancer = vi.fn();
+const mockGetAdmissionMonitor = vi.fn();
 const mockGetDailyProgress = vi.fn();
 const mockGetPublicQuota = vi.fn();
 const mockAskCrew = vi.fn();
@@ -30,6 +31,7 @@ vi.mock('../../src/services/api/wallet-console', async () => {
     ...actual,
     getWalletConsoleAccess: () => mockGetWalletConsoleAccess(),
     getLoadBalancer: () => mockGetLoadBalancer(),
+    getAdmissionMonitor: () => mockGetAdmissionMonitor(),
     getDailyProgress: () => mockGetDailyProgress(),
     askCrew: (...args: unknown[]) => mockAskCrew(...args),
   };
@@ -417,9 +419,108 @@ const publicQuotaFixture = {
   ration_unavailable_reason: null,
 };
 
+const admissionMonitorFixture = {
+  available: true,
+  fetched_at: '2026-12-14T18:13:00Z',
+  error: null,
+  service: 'mnfs-admission',
+  version: 'ret395-2.13',
+  uptime_s: 4265,
+  global: {
+    in_flight: 2,
+    target: 22,
+    ceiling: 26,
+    voice_reserved_slots: 4,
+    queue_waiting: { voice: 0, owner: 0, default: 0, total: 0 },
+    queue_max: 64,
+    queue_wait_max_ms: 90000,
+    held_429_now: 0,
+    halted: false,
+    stop_active: false,
+    last_error_code: '1302',
+  },
+  policy: {
+    enabled: true,
+    mtime_iso: '2026-12-14T17:17:17Z',
+    reloads: 3,
+    error: null,
+  },
+  providers: [
+    {
+      key: 'openai',
+      label: 'OpenAI (Codex)',
+      active_wallet: true,
+      in_flight: 1,
+      target: 5,
+      limit: 22,
+      paced: false,
+      slot_gap_ms: 0,
+    },
+    {
+      key: 'alibaba',
+      label: 'Alibaba (Qwen)',
+      active_wallet: true,
+      in_flight: 0,
+      target: 20,
+      limit: 22,
+      paced: false,
+      slot_gap_ms: 0,
+    },
+    {
+      key: 'zai-max',
+      label: 'Z.AI Max (retired)',
+      active_wallet: false,
+      in_flight: 0,
+      target: 5,
+      limit: 5,
+      paced: true,
+      slot_gap_ms: 500,
+    },
+  ],
+  openai_gates: {
+    conc_enabled: true,
+    max_astra: 1,
+    max_luna: 4,
+    conc_wait_s: 30,
+    budget_enabled: true,
+    pct_throttle: 10.5,
+    throttle_ms: 3000,
+    pct_no_bg: 11.5,
+    pct_owner_only: 12.5,
+    pct_hard_stop: 14.2,
+    throttled: 299,
+    rejected_no_bg: 0,
+    rejected_owner_only: 929,
+    rejected_hard_stop: 70,
+    conc_rejected: 0,
+  },
+  active_halts: [],
+  totals: {
+    admitted: 460539,
+    queued: 189833,
+    owner_admitted: 3119,
+    voice_admitted: 0,
+    voice_queued: 0,
+    voice_last_wait_ms: 0,
+    voice_max_wait_ms: 0,
+    rejected_queue_full: 4627,
+    rejected_queue_wait: 1641,
+    held_429: 2091,
+    held_429_released: 2370,
+    held_429_expired: 1214,
+    account_ration_rejected: 17454,
+    ration_prehalt_denied: 8831,
+    curfew_rejected: 281,
+    psm_rejected: 1069,
+    ov_dedupe_hits: 1,
+    ghost_blocked: 23,
+  },
+};
+
 beforeEach(() => {
   mockGetWalletConsoleAccess.mockReset();
   mockGetLoadBalancer.mockReset();
+  mockGetAdmissionMonitor.mockReset();
   mockGetDailyProgress.mockReset();
   mockGetPublicQuota.mockReset();
   mockAskCrew.mockReset();
@@ -439,6 +540,7 @@ beforeEach(() => {
 
   mockGetWalletConsoleAccess.mockResolvedValue({ owner: true, available: true });
   mockGetLoadBalancer.mockResolvedValue(balancerResponse);
+  mockGetAdmissionMonitor.mockResolvedValue(admissionMonitorFixture);
   mockGetDailyProgress.mockResolvedValue(progressResponse);
   mockGetPublicQuota.mockResolvedValue(publicQuotaFixture);
   mockAskCrew.mockResolvedValue({ ok: true, card_ref: 'needs-you #1' });
@@ -885,54 +987,50 @@ describe('WalletSettings', () => {
   });
 });
 
-describe('LoadBalancer', () => {
-  it('renders a live card per wallet with in-flight and ceiling', async () => {
+describe('LoadBalancer (Live Admission Monitor)', () => {
+  it('renders live global concurrency KPIs, active provider pacing cards, and OpenAI gates', async () => {
     const { container } = render(() => <LoadBalancer />);
-    await waitFor(() => expect(container.querySelectorAll('.wc-lb-card').length).toBeGreaterThan(0));
+    await waitFor(() => expect(container.querySelectorAll('.adm-kpi').length).toBe(4));
     const text = container.textContent ?? '';
-    expect(text).toContain('8 / 10');
-    expect(text).toContain('MAIN (Z.AI Max)');
-    expect(screen.getAllByText('5-hour window').length).toBe(1);
+    expect(text).toContain('Admission monitor');
+    expect(text).toContain('/ 22 target · 26 ceil');
+    expect(text).toContain('4 slots reserved for voice');
+    expect(text).toContain('OpenAI (Codex)');
+    expect(text).toContain('Alibaba (Qwen)');
+    expect(text).toContain('Astra max 1 · Luna max 4');
+    expect(text).toContain('460,539');
+    // Retired providers are hidden by default behind a toggle.
+    expect(text).not.toContain('Z.AI Max (retired)');
+    fireEvent.click(screen.getByRole('button', { name: /Show retired providers/i }));
+    await waitFor(() => expect(container.textContent).toContain('Z.AI Max (retired)'));
   });
 
-  it('renders the allowance engine state (rollover, membership, anchors, tick)', async () => {
+  it('surfaces active halts and refreshes telemetry on button click', async () => {
+    mockGetAdmissionMonitor.mockResolvedValue({
+      ...admissionMonitorFixture,
+      active_halts: [
+        {
+          scope: 'label',
+          name: 'Alibaba',
+          until_iso: '2026-12-14T18:20:00Z',
+          remaining_s: 180,
+          reason: '429 backoff',
+        },
+      ],
+    });
     const { container } = render(() => <LoadBalancer />);
-    await waitFor(() => expect(container.textContent).toContain('Allowance engine'));
-    const text = container.textContent ?? '';
-    expect(text).toContain('on — completed-day surplus is replayed');
-    expect(text).toContain('carry-surplus');
-    expect(text).toContain('CCR set');
-    expect(text).toContain('00:00');
-    expect(text).toContain('2026-11-21T18:40:00.000Z');
-    // The base daily line and the reserve the engine holds back.
-    expect(text).toContain('10.00% of the weekly pool per ration day');
-    expect(text).toContain('4.29% of the weekly pool');
-  });
-
-  it('renders one day line per wallet account with the projected reset-day end state', async () => {
-    const { container } = render(() => <LoadBalancer />);
-    await waitFor(() => expect(container.textContent).toContain('Per-wallet day lines'));
-    const text = container.textContent ?? '';
-    expect(text).toContain('day 1');
-    expect(text).toContain('10.74%');
-    expect(text).toContain('4.09%');
-    expect(text).toContain('24.64%');
-    expect(text).toContain('Projected reset-day end state');
-  });
-
-  it('re-reads the balancer on the refresh button', async () => {
-    const { container } = render(() => <LoadBalancer />);
-    await waitFor(() => expect(container.querySelectorAll('.wc-lb-card').length).toBeGreaterThan(0));
-    const before = mockGetLoadBalancer.mock.calls.length;
+    await waitFor(() => expect(container.textContent).toContain('429 backoff'));
+    expect(container.textContent).toContain('clears in 3m 0s');
+    const before = mockGetAdmissionMonitor.mock.calls.length;
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-    await waitFor(() => expect(mockGetLoadBalancer.mock.calls.length).toBeGreaterThan(before));
+    await waitFor(() => expect(mockGetAdmissionMonitor.mock.calls.length).toBeGreaterThan(before));
   });
 
   it('shows the owner-only gate to a non-owner', async () => {
     mockGetWalletConsoleAccess.mockResolvedValue({ owner: false, available: true });
     render(() => <LoadBalancer />);
     await waitFor(() => expect(screen.getByText('Owner only')).toBeDefined());
-    expect(mockGetLoadBalancer).not.toHaveBeenCalled();
+    expect(mockGetAdmissionMonitor).not.toHaveBeenCalled();
   });
 });
 

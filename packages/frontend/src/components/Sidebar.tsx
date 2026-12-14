@@ -143,7 +143,7 @@ const Sidebar: Component<SidebarProps> = (props) => {
           classList={{ active: isGlobalActive('/wallets/balancer') }}
           aria-current={isGlobalActive('/wallets/balancer') ? 'page' : undefined}
         >
-          Load balancer
+          Admission monitor
         </A>
         <A
           href="/wallets/progress"
