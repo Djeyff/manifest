@@ -328,15 +328,16 @@ describe('PublicQuotaService (ret500-nodupe)', () => {
         repos,
       ).feed();
 
-      // RET-1008-A: ALIBABA joins the cards, between MAIN and MM.
+      // OPENAI leads #1; ALIBABA sits between MAIN and MM.
       expect(feed.wallets_v2.map((c) => c.name)).toEqual([
+        'OPENAI',
         'MAIN',
         'ALIBABA',
         'MM',
         'BACKUP',
         'GEMINI',
       ]);
-      const main = feed.wallets_v2[0];
+      const main = feed.wallets_v2.find((c) => c.name === 'MAIN')!;
       expect(main.plan_name).toBe('GLM Coding Max');
       expect(main.base_pct).toBe(10);
       expect(main.reserve_today_pct).toBeCloseTo(0.4, 6);

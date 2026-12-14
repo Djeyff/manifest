@@ -9,6 +9,7 @@ import { readRationState, type RationDecision, type RationState } from './ration
 import { readCompactionHealth, CompactionHealth } from './compaction-health';
 import { readAlibabaCreditsReading, type AlibabaCreditsReading } from './alibaba-credits';
 import { ALIBABA_QUOTA_SOURCE } from '../zai-quota/alibaba-quota-monitor';
+import { OPENAI_QUOTA_SOURCE } from '../zai-quota/openai-quota-monitor';
 import { Wallet, WalletMember } from '../../entities/wallet.entity';
 import { WalletSettings } from '../../entities/wallet-settings.entity';
 import { TenantProvider } from '../../entities/tenant-provider.entity';
@@ -280,19 +281,17 @@ const PLAN_BY_NAME: Record<string, string> = {
   // RET-1008-A: the ALIBABA card carries no DB wallet row, so its display
   // form comes from this table alone.
   ALIBABA: 'Qwen Personal Pro',
+  OPENAI: 'OpenAI Pro 100',
 };
 
 /**
- * The card order (RET-811-A; RET-1008-A adds ALIBABA).
- *
- * ALIBABA sits between MAIN and MM — adjacent to both, per the owner's
- * "Alibaba next to MiniMax and Main". BACKUP and GEMINI keep their trailing
- * slots; no other relative order changes.
+ * The card order (RET-811-A; RET-1008-A adds ALIBABA; Codex Pro 100 leads #1).
  */
-export const CARD_WALLET_ORDER = ['MAIN', 'ALIBABA', 'MM', 'BACKUP', 'GEMINI'] as const;
+export const CARD_WALLET_ORDER = ['OPENAI', 'MAIN', 'ALIBABA', 'MM', 'BACKUP', 'GEMINI'] as const;
 
 /** The plan chip shown on each card. */
 const PLAN_CHIP_BY_NAME: Record<string, string> = {
+  OPENAI: 'ChatGPT Pro 100 / Codex',
   MAIN: 'GLM Coding Max',
   BACKUP: 'GLM Coding Pro',
   MM: 'MiniMax token plan',
@@ -302,6 +301,8 @@ const PLAN_CHIP_BY_NAME: Record<string, string> = {
 
 /** The governor account the ALIBABA card reads its day terms from (ret934). */
 const ALIBABA_RATION_ACCOUNT = 'alibaba';
+/** The governor account the OPENAI (Codex) card reads its day terms from. */
+const OPENAI_RATION_ACCOUNT = 'openai';
 
 /** Wallet -> governor ration account (the account ids are literal ration keys). */
 const RATION_ACCOUNT_BY_WALLET: Record<string, string> = {
@@ -415,10 +416,10 @@ export class PublicQuotaService {
 
     return {
       wallets,
-      // RET-811-A: the wallet cards (MAIN, ALIBABA, MM, BACKUP, GEMINI).
+      // RET-811-A: the wallet cards (OPENAI, MAIN, ALIBABA, MM, BACKUP, GEMINI).
       // Built from the SAME rows the v1 map serves (one source of truth)
-      // plus the Gemini counter and the Alibaba credits meter.
-      wallets_v2: this.buildCards(wallets, ration, nowMs, alibaba),
+      // plus OpenAI wham/usage, the Gemini counter, and the Alibaba credits meter.
+      wallets_v2: this.buildCards(wallets, ration, nowMs, alibaba, snapshot),
       // The governor publishes its tick under several key names; `ration.tick_at`
       // already walks the fallback chain (enforce_tick → updated_at →
       // generated_at → last_status.at) so the feed is never null while a
@@ -517,9 +518,14 @@ export class PublicQuotaService {
     ration: RationState,
     nowMs: number,
     alibaba: AlibabaCreditsReading,
+    snapshot: ZaiQuotaSnapshot,
   ): PublicQuotaWalletV2[] {
     const cards: PublicQuotaWalletV2[] = [];
     for (const name of CARD_WALLET_ORDER) {
+      if (name === 'OPENAI') {
+        cards.push(this.openaiCard(snapshot, ration, nowMs));
+        continue;
+      }
       if (name === 'GEMINI') {
         cards.push(this.geminiCard(nowMs));
         continue;
@@ -725,6 +731,134 @@ export class PublicQuotaService {
   }
 
   /** The Gemini card: OUR counter, never an invented percentage. */
+  /**
+   * Codex / OpenAI Pro 100 card (reads live `openai-wham-usage` from ZaiQuotaService
+   * + governor/pacer daily allowance & reserve thresholds).
+   */
+  private openaiCard(
+    snapshot: ZaiQuotaSnapshot,
+    ration: RationState,
+    nowMs: number,
+  ): PublicQuotaWalletV2 {
+    const entries = Object.values(snapshot.labels ?? {});
+    const openaiEntry =
+      snapshot.labels?.['OpenAI'] ??
+      entries.find(
+        (l) => l?.source === OPENAI_QUOTA_SOURCE || l?.label?.toLowerCase() === 'openai',
+      ) ??
+      null;
+    const decision = ration.accounts[OPENAI_RATION_ACCOUNT]?.decision ?? null;
+
+    const polledMs = openaiEntry?.polled_at ? Date.parse(openaiEntry.polled_at) : NaN;
+    const hasReading =
+      openaiEntry !== null &&
+      (openaiEntry.weekly_pct_left !== null || openaiEntry.five_h_pct_left !== null);
+    const stale =
+      !hasReading ||
+      Boolean(openaiEntry?.error) ||
+      (Number.isFinite(polledMs) && nowMs - polledMs > QUOTA_STALE_AFTER_MS);
+
+    const weeklyLeft = !stale && openaiEntry ? openaiEntry.weekly_pct_left : null;
+    const weeklyUsed = weeklyLeft === null ? null : round(100 - weeklyLeft, 2);
+    const fiveHLeft = !stale && openaiEntry ? openaiEntry.five_h_pct_left : null;
+    const fiveHUsed = fiveHLeft === null ? null : round(100 - fiveHLeft, 2);
+
+    // Daily Pro 100 pacer & reserve math (prefer governor decision when published;
+    // otherwise use the live Pro 100 pacer policy: 10.5% base + 3.7% reserve = 14.2% max).
+    const envBase = Number(process.env.OPENAI_DAILY_BASE_PCT ?? '10.5');
+    const envHardStop = Number(
+      process.env.ADM_OPENAI_PCT_HARD_STOP ?? process.env.OPENAI_DAILY_HARD_STOP_PCT ?? '14.2',
+    );
+    const basePct = Number.isFinite(envBase) && envBase > 0 ? envBase : 10.5;
+    const hardStopPct = Number.isFinite(envHardStop) && envHardStop > 0 ? envHardStop : 14.2;
+    const reserveSpan = round(Math.max(0, hardStopPct - basePct), 2);
+    const reserveUnlocked = hardStopPct > basePct;
+
+    const govAllowed = decision ? decNum(decision.v42_spendable_today_pct) : null;
+    const govUsed = decision ? decNum(decision.spent_today_pct) : null;
+    const govReserveUnlocked = decision ? decNum(decision.reserve_unlocked_pct) : null;
+    const govReserveLocked = decision ? decNum(decision.reserve_locked_total_pct) : null;
+
+    const todayAllocation = stale ? null : (govAllowed ?? hardStopPct);
+    // When governor hasn't published a per-day delta yet, compute remaining weekly budget
+    // against today's cap (Day 1 spend = weeklyUsed, capped cleanly at 0..100).
+    const todayUsed = stale
+      ? null
+      : (govUsed ??
+        (weeklyUsed !== null
+          ? round(Math.min(weeklyUsed, todayAllocation ?? weeklyUsed), 2)
+          : null));
+    const todayLeft =
+      todayAllocation !== null && todayUsed !== null
+        ? round(Math.max(0, todayAllocation - todayUsed), 2)
+        : null;
+    const leftTodayPct =
+      todayAllocation !== null && todayAllocation > 0 && todayLeft !== null
+        ? round((todayLeft / todayAllocation) * 100, 2)
+        : null;
+
+    const reserveUnlockable = stale
+      ? null
+      : (govReserveUnlocked ?? (reserveUnlocked ? reserveSpan : 0));
+    const reserveLocked = stale ? null : (govReserveLocked ?? (reserveUnlocked ? 0 : reserveSpan));
+
+    const halt =
+      decision?.halt === true ||
+      decision?.allow === false ||
+      (todayLeft !== null && todayLeft <= 0);
+    const stateCode: PublicQuotaWalletV2['state_code'] = stale
+      ? halt
+        ? 'halted'
+        : 'error'
+      : halt
+        ? 'halted'
+        : 'running';
+
+    return {
+      name: 'OPENAI',
+      plan_name: PLAN_CHIP_BY_NAME.OPENAI,
+      source: OPENAI_QUOTA_SOURCE,
+      used_today_pct: todayUsed,
+      allowed_today_pct: todayAllocation,
+      base_pct: stale ? null : basePct,
+      reserve_today_pct: reserveUnlockable,
+      rollover_pct: 0,
+      day_resets_at:
+        typeof decision?.own_day_flip_at === 'string' ? decision.own_day_flip_at : null,
+      five_h_used_pct: fiveHUsed,
+      five_h_resets_at: openaiEntry?.five_h_reset_at ?? null,
+      five_h_rule: 'openai-wham-usage primary 5-hour window',
+      weekly_used_pct: weeklyUsed,
+      weekly_pct_left: weeklyLeft,
+      weekly_resets_at: openaiEntry?.weekly_reset_at ?? null,
+      pace: null,
+      parked: false,
+      stale,
+      polled_at: openaiEntry?.polled_at ?? null,
+      limit_exposed: true,
+      counter: null,
+      note: stale ? 'OpenAI Codex quota reading unavailable' : null,
+      display_name: 'CODEX (OpenAI Pro 100)',
+      color: 'teal',
+      published: hasReading,
+      left_overall_pct: weeklyLeft,
+      left_overall: weeklyLeft,
+      today_allocation: todayAllocation,
+      today_used: todayUsed,
+      today_left: todayLeft,
+      left_today: todayLeft,
+      left_today_pct: leftTodayPct,
+      allocation_unit: 'percent',
+      reserve_locked: reserveLocked,
+      reserve_unlockable: reserveUnlockable,
+      state: stale ? 'reading lost' : stateCode,
+      state_code: stateCode,
+      unlocks_at: typeof decision?.own_day_flip_at === 'string' ? decision.own_day_flip_at : null,
+      last_reading_at: openaiEntry?.polled_at ?? null,
+      error: stale ? (openaiEntry?.error ?? 'stale_reading') : null,
+    };
+  }
+
   private geminiCard(nowMs: number): PublicQuotaWalletV2 {
     const counter = readGeminiCounter(nowMs);
     return {
