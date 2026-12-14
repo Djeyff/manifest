@@ -350,9 +350,10 @@ describe('public quota RET-1008-A (ALIBABA card + day trio, readings only)', () 
     expect(feed.wallets.BACKUP.weekly_pct_left).toBe(5);
   });
 
-  it('wallets_v2 carries ALIBABA between MAIN and MM; every card carries the full field set', async () => {
+  it('wallets_v2 carries OPENAI first and ALIBABA between MAIN and MM; every card carries the full field set', async () => {
     const feed = await freshFeed();
     expect(feed.wallets_v2.map((card) => card.name)).toEqual([
+      'OPENAI',
       'MAIN',
       'ALIBABA',
       'MM',
@@ -549,5 +550,42 @@ describe('public quota RET-1008-A (ALIBABA card + day trio, readings only)', () 
     // v1 keeps its own contract in the same feed (last-known semantics there
     // are unchanged) — the new honesty rule lives on the v2 card only.
     expect(Object.keys(feed.wallets.MAIN).sort()).toEqual([...V1_ROW_KEYS].sort());
+  });
+
+  it('publishes OPENAI (Codex Pro 100) first with live weekly/5h/left_today and reserve math', async () => {
+    const snap = snapshot(
+      { RCR: 72, CCR: 72, 'RCR MM': 87, 'CCR MM': 87, 'RCR Backup': 5 },
+      NOW.toISOString(),
+    );
+    snap.labels['OpenAI'] = {
+      label: 'OpenAI',
+      source: 'openai-wham-usage',
+      five_h_pct_left: 100,
+      five_h_reset_at: null,
+      weekly_pct_left: 90,
+      weekly_reset_at: '2026-12-20T21:43:25Z',
+      plan_level: 'pro',
+      subscription_status: 'active',
+      seen_at: NOW.toISOString(),
+      polled_at: NOW.toISOString(),
+      error: null,
+    };
+    const feed = await makeService(makeQuota(snap), makeRepos()).feed();
+    const codex = feed.wallets_v2[0];
+    expect(codex.name).toBe('OPENAI');
+    expect(codex.display_name).toBe('CODEX (OpenAI Pro 100)');
+    expect(codex.color).toBe('teal');
+    expect(codex.published).toBe(true);
+    expect(codex.stale).toBe(false);
+    expect(codex.weekly_pct_left).toBe(90);
+    expect(codex.five_h_used_pct).toBe(0);
+    expect(codex.base_pct).toBe(10.5);
+    expect(codex.today_allocation).toBe(14.2);
+    expect(codex.today_used).toBe(10);
+    expect(codex.today_left).toBe(4.2);
+    expect(codex.reserve_unlockable).toBe(3.7);
+    expect(codex.reserve_locked).toBe(0);
+    expect(codex.left_today_pct).toBeCloseTo(29.58, 1);
+    expect(codex.state_code).toBe('running');
   });
 });
