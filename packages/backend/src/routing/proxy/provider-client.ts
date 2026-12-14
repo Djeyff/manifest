@@ -897,6 +897,12 @@ export class ProviderClient {
       const sanitizedChatGptSource = stripCacheControlMarkers(
         ctx.apiMode === 'responses' ? body : requestSource,
       );
+      // On Codex subscription backend, gpt-6.3-astra does not prefix-cache
+      // top-level `instructions`, re-paying ~7K+ system prompt tokens every turn.
+      // Moving instructions into a leading `developer` input item achieves ~99%
+      // prefix caching while preserving developer instruction hierarchy.
+      const hoistInstructionsToDeveloperInput =
+        endpointKey === 'openai-subscription' && /astra/i.test(bareModel);
       const requestBody =
         ctx.apiMode === 'responses'
           ? // ChatGPT subscription tokens hit the Codex Responses backend, which
@@ -912,6 +918,7 @@ export class ProviderClient {
               mapReasoningSummary,
               mapMaxOutputTokens,
               savedRequestParams: ctx.savedRequestParams,
+              hoistInstructionsToDeveloperInput,
             })
           : toResponsesRequest(sanitizedChatGptSource, bareModel, {
               // The subscription backend only serves SSE. Manifest buffers it
@@ -932,6 +939,7 @@ export class ProviderClient {
                 endpointKey === 'openai-responses' ||
                 endpointKey === 'xai-responses',
               mapReasoningEffort: mapReasoningSummary,
+              hoistInstructionsToDeveloperInput,
             });
       // Codex accepts an explicit Fast mode request on subscription attempts.
       if (endpointKey === 'openai-subscription' && requestSource.service_tier === 'priority') {

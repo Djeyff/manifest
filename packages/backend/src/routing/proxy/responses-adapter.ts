@@ -226,6 +226,12 @@ export function toNativeResponsesRequest(
     /** Keep a mapped `max_completion_tokens` as `max_output_tokens`; otherwise it is dropped. */
     mapMaxOutputTokens?: boolean;
     savedRequestParams?: RequestParamDefaults;
+    /**
+     * Move non-default `instructions` into a leading `developer` input item
+     * (keeping `DEFAULT_INSTRUCTIONS` at top level) so Codex `astra` models
+     * prefix-cache system prompts instead of re-paying them every turn.
+     */
+    hoistInstructionsToDeveloperInput?: boolean;
   },
 ): JsonRecord {
   const request: JsonRecord = { ...body, model };
@@ -279,6 +285,23 @@ export function toNativeResponsesRequest(
     (typeof request.previous_response_id !== 'string' || !request.previous_response_id)
   ) {
     request.input = deduplicateCallIds(request.input);
+  }
+  if (
+    opts?.hoistInstructionsToDeveloperInput &&
+    Array.isArray(request.input) &&
+    (typeof request.previous_response_id !== 'string' || !request.previous_response_id) &&
+    typeof request.instructions === 'string' &&
+    request.instructions.trim().length > 0 &&
+    request.instructions.trim() !== DEFAULT_INSTRUCTIONS
+  ) {
+    request.input = [
+      {
+        role: 'developer',
+        content: [{ type: 'input_text', text: request.instructions.trim() }],
+      },
+      ...request.input,
+    ];
+    request.instructions = DEFAULT_INSTRUCTIONS;
   }
   if (
     opts?.defaultInstructions &&

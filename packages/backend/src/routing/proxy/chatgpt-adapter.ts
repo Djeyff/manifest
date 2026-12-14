@@ -11,6 +11,7 @@ import {
   convertAssistantToolCalls,
   convertContent,
   convertTools,
+  DEFAULT_INSTRUCTIONS,
   extractInstructions,
   extractTextContent,
   formatSSE,
@@ -61,6 +62,17 @@ export interface ToResponsesRequestOptions {
    * known to accept `reasoning.summary` (OpenAI infrastructure).
    */
   mapReasoningEffort?: boolean;
+  /**
+   * Move extracted system/developer instructions into a leading `developer`
+   * message in `input` and send the short `DEFAULT_INSTRUCTIONS` in the
+   * top-level `instructions` field.
+   *
+   * On `chatgpt.com/backend-api/codex/responses`, `gpt-6.3-astra` does not
+   * prefix-cache the top-level `instructions` field (0% cached across turns),
+   * whereas placing the exact same text in a leading `developer` input item
+   * hits ~99% prefix cache.
+   */
+  hoistInstructionsToDeveloperInput?: boolean;
 }
 
 export function toResponsesRequest(
@@ -99,12 +111,26 @@ export function toResponsesRequest(
     input.push({ role: message.role, content: convertContent(message.content, message.role) });
   }
 
+  const extractedInstructions = extractInstructions(messages);
+  const hasExplicitInstructions = messages.some(
+    (message) =>
+      (message.role === 'system' || message.role === 'developer') &&
+      Boolean(extractTextContent(message.content)?.trim()),
+  );
+  const hoistToDeveloper =
+    Boolean(options.hoistInstructionsToDeveloperInput) &&
+    hasExplicitInstructions &&
+    extractedInstructions !== DEFAULT_INSTRUCTIONS;
+  const finalInput = hoistToDeveloper
+    ? [{ role: 'developer', content: convertContent(extractedInstructions, 'developer') }, ...input]
+    : input;
+
   const request: Record<string, unknown> = {
     model,
-    input: deduplicateCallIds(input),
+    input: deduplicateCallIds(finalInput),
     stream: options.stream ?? body.stream !== false,
     store: false,
-    instructions: extractInstructions(messages),
+    instructions: hoistToDeveloper ? DEFAULT_INSTRUCTIONS : extractedInstructions,
   };
 
   // Map Chat Completions token caps to the Responses API field so callers

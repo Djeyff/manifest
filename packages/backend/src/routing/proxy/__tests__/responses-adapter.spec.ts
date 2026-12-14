@@ -323,6 +323,47 @@ describe('Responses adapter', () => {
     });
   });
 
+  it('hoists non-default instructions into a leading developer input item for Codex Astra', () => {
+    const hoisted = toNativeResponsesRequest(
+      {
+        instructions: 'Long system prompt',
+        input: [{ role: 'user', content: [{ type: 'input_text', text: 'hi' }] }],
+      },
+      'gpt-6.3-astra',
+      {
+        defaultInstructions: true,
+        inputList: true,
+        forceStream: true,
+        stripCodexUnsupported: true,
+        hoistInstructionsToDeveloperInput: true,
+      },
+    );
+    expect(hoisted.instructions).toBe('You are a helpful assistant.');
+    expect(hoisted.input).toEqual([
+      { role: 'developer', content: [{ type: 'input_text', text: 'Long system prompt' }] },
+      { role: 'user', content: [{ type: 'input_text', text: 'hi' }] },
+    ]);
+
+    // Skip hoisting when previous_response_id is set so chained turns don't duplicate instructions.
+    const chained = toNativeResponsesRequest(
+      {
+        previous_response_id: 'resp_123',
+        instructions: 'Long system prompt',
+        input: [{ role: 'user', content: [{ type: 'input_text', text: 'next' }] }],
+      },
+      'gpt-6.3-astra',
+      {
+        defaultInstructions: true,
+        inputList: true,
+        hoistInstructionsToDeveloperInput: true,
+      },
+    );
+    expect(chained.instructions).toBe('Long system prompt');
+    expect(chained.input).toEqual([
+      { role: 'user', content: [{ type: 'input_text', text: 'next' }] },
+    ]);
+  });
+
   it('translates saved Chat Completions params merged into a native Responses body', () => {
     const body = {
       input: 'hi',

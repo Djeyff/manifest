@@ -27,6 +27,40 @@ describe('chatgpt-adapter', () => {
       expect(input[0].role).toBe('user');
     });
 
+    it('hoists system/developer messages into a leading developer input item when hoistInstructionsToDeveloperInput is true', () => {
+      const body = {
+        messages: [
+          { role: 'system', content: 'You are careful.' },
+          { role: 'developer', content: 'Use markdown.' },
+          { role: 'user', content: 'hi' },
+        ],
+      };
+      const req = toResponsesRequest(body, 'gpt-6.3-astra', {
+        hoistInstructionsToDeveloperInput: true,
+      });
+      expect(req.instructions).toBe('You are a helpful assistant.');
+      const input = req.input as Array<Record<string, unknown>>;
+      expect(input).toHaveLength(2);
+      expect(input[0]).toEqual({
+        role: 'developer',
+        content: [{ type: 'input_text', text: 'You are careful.\n\nUse markdown.' }],
+      });
+      expect(input[1].role).toBe('user');
+    });
+
+    it('does not prepend a redundant developer message when no explicit system instructions exist', () => {
+      const body = {
+        messages: [{ role: 'user', content: 'hi' }],
+      };
+      const req = toResponsesRequest(body, 'gpt-6.3-astra', {
+        hoistInstructionsToDeveloperInput: true,
+      });
+      expect(req.instructions).toBe('You are a helpful assistant.');
+      const input = req.input as Array<Record<string, unknown>>;
+      expect(input).toHaveLength(1);
+      expect(input[0].role).toBe('user');
+    });
+
     it('honours explicit stream: false from the caller', () => {
       const body = {
         stream: false,

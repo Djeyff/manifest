@@ -6058,4 +6058,49 @@ describe('ProviderClient provider-specific message fields', () => {
     const sentBody = JSON.parse(mockFetch.mock.calls[0][1].body);
     expect(sentBody.messages[0].reasoning_content).toBe('upstream thinking');
   });
+
+  it('hoists instructions to leading developer input on openai-subscription Astra but not Luna', async () => {
+    const bareClient = new ProviderClient();
+    const chatBody = {
+      messages: [
+        { role: 'system', content: 'Long Astra system prompt' },
+        { role: 'user', content: 'ping' },
+      ],
+    };
+
+    await bareClient.forward({
+      provider: 'openai',
+      apiKey: 'sub-token',
+      model: 'gpt-6.3-astra',
+      body: chatBody,
+      stream: false,
+      authType: 'subscription',
+    });
+
+    const astraBody = JSON.parse(mockFetch.mock.calls[0][1].body);
+    expect(astraBody.instructions).toBe('You are a helpful assistant.');
+    expect(astraBody.input[0]).toEqual({
+      role: 'developer',
+      content: [{ type: 'input_text', text: 'Long Astra system prompt' }],
+    });
+    expect(astraBody.input[1]).toEqual({
+      role: 'user',
+      content: [{ type: 'input_text', text: 'ping' }],
+    });
+
+    await bareClient.forward({
+      provider: 'openai',
+      apiKey: 'sub-token',
+      model: 'gpt-6-luna',
+      body: chatBody,
+      stream: false,
+      authType: 'subscription',
+    });
+
+    const lunaBody = JSON.parse(mockFetch.mock.calls[1][1].body);
+    expect(lunaBody.instructions).toBe('Long Astra system prompt');
+    expect(lunaBody.input).toEqual([
+      { role: 'user', content: [{ type: 'input_text', text: 'ping' }] },
+    ]);
+  });
 });
