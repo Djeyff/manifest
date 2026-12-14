@@ -985,6 +985,59 @@ describe('WalletSettings', () => {
       ),
     );
   });
+
+  it('orders active wallets (OpenAI, Alibaba) first and tucks retired wallets behind Show retired toggle', async () => {
+    mockFetchWallets.mockResolvedValue([
+      { id: 'w-backup', name: 'BACKUP (Z.AI Pro)', color: 'orange', member_keys: [] },
+      { id: 'w-main-zai', name: 'MAIN (Z.AI Max)', color: 'red', member_keys: [] },
+      {
+        id: 'w-alibaba',
+        name: 'ALIBABA (Qwen)',
+        color: 'violet',
+        member_keys: [{ tenant_provider_id: 'tp-a', label: 'Alibaba', provider: 'qwen' }],
+      },
+      {
+        id: 'w-openai',
+        name: 'OpenAI',
+        color: 'sky',
+        member_keys: [{ tenant_provider_id: 'tp-o', label: 'Default', provider: 'openai' }],
+      },
+    ]);
+    mockFetchWalletSettings.mockImplementation(async (id: string) => ({
+      ...walletSettings,
+      wallet_id: id,
+    }));
+    mockFetchWalletState.mockImplementation(async (id: string) => ({
+      wallet_id: id,
+      name: id,
+      state: id === 'w-alibaba' ? 'parked_by_governor' : 'running',
+      daily_left_pct: null,
+      weekly_left_pct: null,
+      read_at: null,
+      numbers_stale: false,
+      last_intent: null,
+      keys_active: id !== 'w-alibaba',
+    }));
+
+    const { container } = render(() => <WalletSettings />);
+    await waitFor(() => expect(container.querySelectorAll('.ws-card').length).toBe(2));
+    const titles = Array.from(container.querySelectorAll('.ws-card__title')).map((el) =>
+      (el.textContent ?? '').trim(),
+    );
+    expect(titles[0]).toContain('OpenAI');
+    expect(titles[1]).toContain('ALIBABA');
+    expect(container.textContent).not.toContain('BACKUP (Z.AI Pro)');
+
+    // Filter to just Alibaba via tab
+    fireEvent.click(screen.getByRole('tab', { name: 'Alibaba' }));
+    await waitFor(() => expect(container.querySelectorAll('.ws-card').length).toBe(1));
+    expect(container.querySelector('.ws-card__title')?.textContent).toContain('ALIBABA');
+
+    // Reveal retired wallets
+    fireEvent.click(screen.getByRole('button', { name: 'Show retired (2)' }));
+    await waitFor(() => expect(container.querySelectorAll('.ws-card').length).toBe(4));
+    expect(container.textContent).toContain('BACKUP (Z.AI Pro)');
+  });
 });
 
 describe('LoadBalancer (Live Admission Monitor)', () => {

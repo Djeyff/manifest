@@ -36,30 +36,21 @@ import { Callout, Pill } from '../components/wallet-console/Console';
 /**
  * Wallet settings — the real editor (RET-720, owner order D-2026-11-22-13).
  *
- * Every number on this page comes from the live API. There is no demo payload
- * and no client-side arithmetic: the daily line, the reserve, the rollover and
- * cross-class rules and the key bindings are read from
- * `GET /wallets/:id/settings` and written back with `PUT /wallets/:id/settings`.
- *
- * The server owns the consequences of a save: it validates the patch, writes
- * the audit row and auto-mints a decisions-ledger ruling. This page shows the
- * returned audit id and ruling id and then re-reads the audit trail, so the
- * owner sees the row the server actually wrote — never an optimistic guess.
+ * Active wallets (OpenAI / Codex, Alibaba / Qwen) lead first with quick
+ * wallet filter tabs; retired Z.AI / MiniMax wallets stay tucked behind a
+ * toggle so the page stays focused and uncluttered.
  */
 
-/** The editable draft of one wallet. */
+const OWNER_TZ = 'America/Santo_Domingo';
+
 interface WalletDraft {
-  /** Daily base line (%), free text so an empty field stays empty. */
   base_pct: string;
-  /** Owner reserve (%), empty = the governor's own reserve. */
   reserve_pct: string;
   rollover_enabled: boolean;
   cross_class_pause: boolean;
-  /** room → the registered key id serving that room. */
   bindings: Record<string, string>;
 }
 
-/** One wallet with its settings, runtime state, and audit trail. */
 interface WalletEntry {
   wallet: WalletListItem;
   settings: WalletSettingsView;
@@ -93,7 +84,7 @@ const OVERRIDE_SWITCH_META: Record<
   release_reserve: {
     title: "Release today's reserve",
     description:
-      "Unlock today's reserve slice for this wallet until the next daily reset (immediately unparks a governor-parked key).",
+      "Unlock today's reserve slice until the next daily reset (unparks a governor-parked key immediately).",
   },
   exempt_curfew: {
     title: 'Exempt from curfew',
@@ -110,6 +101,60 @@ const OVERRIDE_SWITCH_META: Record<
       'Caution: ignoring 5-hour pace can burn the 5-hour window down to the provider hard limit and trigger rate-limit stops.',
   },
 };
+
+function isRetiredWallet(w: WalletListItem): boolean {
+  const hay = `${w.id} ${w.name}`.toLowerCase();
+  return (
+    hay.includes('z.ai') ||
+    hay.includes('zai') ||
+    hay.includes('minimax') ||
+    hay.startsWith('w-main') ||
+    hay.startsWith('w-backup') ||
+    hay.startsWith('w-mm') ||
+    /\b(main|backup|mm)\b/.test(w.name.toLowerCase())
+  );
+}
+
+function walletSortRank(w: WalletListItem): number {
+  const hay = `${w.id} ${w.name}`.toLowerCase();
+  if (hay.includes('openai') || hay.includes('codex')) return 0;
+  if (hay.includes('alibaba') || hay.includes('qwen')) return 1;
+  if (hay.includes('gemini') || hay.includes('antigravity')) return 2;
+  if (!isRetiredWallet(w)) return 3;
+  if (hay.includes('main')) return 10;
+  if (hay.includes('mm') || hay.includes('minimax')) return 11;
+  if (hay.includes('backup')) return 12;
+  return 20;
+}
+
+function walletPalette(w: WalletListItem, state: WalletStateView | null): string {
+  if (state?.state === 'paused_by_owner' || state?.state === 'parked_by_governor') return 'idle';
+  const hay = `${w.id} ${w.name}`.toLowerCase();
+  if (hay.includes('openai') || hay.includes('codex')) return 'openai';
+  if (hay.includes('alibaba') || hay.includes('qwen')) return 'alibaba';
+  if (hay.includes('gemini')) return 'gemini';
+  return 'idle';
+}
+
+function shortWalletTab(w: WalletListItem): string {
+  const hay = `${w.id} ${w.name}`.toLowerCase();
+  if (hay.includes('openai') || hay.includes('codex')) return 'OpenAI';
+  if (hay.includes('alibaba') || hay.includes('qwen')) return 'Alibaba';
+  return w.name.replace(/\s*\([^)]*\)\s*$/, '').trim() || w.name;
+}
+
+function fmtAuditTime(iso: string): string {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return iso;
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: OWNER_TZ,
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  }).format(new Date(ms));
+}
 
 function runtimePill(state: WalletStateView | null): {
   label: string;
@@ -147,17 +192,23 @@ export default function WalletSettings() {
       fetchProviderKeys(),
       fetchWalletOverrides().catch((): WalletOverridesListResult | null => null),
     ]);
+    const sortedWallets = [...wallets].sort(
+      (a, b) => walletSortRank(a) - walletSortRank(b) || a.name.localeCompare(b.name),
+    );
     const entries: WalletEntry[] = await Promise.all(
-      wallets.map(async (wallet) => ({
+      sortedWallets.map(async (wallet) => ({
         wallet,
         settings: await fetchWalletSettings(wallet.id),
         state: await fetchWalletState(wallet.id).catch(() => null),
         audit: await fetchWalletAudit(wallet.id),
       })),
     );
-    return { wallets, keys, entries, overrides };
+    return { wallets: sortedWallets, keys, entries, overrides };
   });
 
+  const [walletFilter, setWalletFilter] = createSignal<string>('all');
+  const [showRetired, setShowRetired] = createSignal(false);
+  const [refreshing, setRefreshing] = createSignal(false);
   const [drafts, setDrafts] = createSignal<Record<string, WalletDraft>>({});
   const [expiryDrafts, setExpiryDrafts] = createSignal<Record<string, SwitchExpiryDraft>>({});
   const [saving, setSaving] = createSignal<string | null>(null);
@@ -170,8 +221,6 @@ export default function WalletSettings() {
     undoAuditId?: string | null;
   } | null>(null);
 
-  // Seed a draft per wallet the first time its settings arrive, and re-seed
-  // after a save (the server's own values win over the draft).
   createEffect(() => {
     const data = bundle();
     if (!data) return;
@@ -187,6 +236,37 @@ export default function WalletSettings() {
       return changed ? next : prev;
     });
   });
+
+  const activeEntries = (): WalletEntry[] => {
+    const all = bundle()?.entries ?? [];
+    const nonRetired = all.filter((e) => !isRetiredWallet(e.wallet));
+    // If a tenant only has legacy wallets (or test fixture with a single wallet),
+    // show them directly rather than hiding everything.
+    return nonRetired.length > 0 ? nonRetired : all;
+  };
+
+  const retiredEntries = (): WalletEntry[] => {
+    const all = bundle()?.entries ?? [];
+    const activeIds = new Set(activeEntries().map((e) => e.wallet.id));
+    return all.filter((e) => !activeIds.has(e.wallet.id));
+  };
+
+  const visibleEntries = (): WalletEntry[] => {
+    const base = showRetired() ? [...activeEntries(), ...retiredEntries()] : activeEntries();
+    const filter = walletFilter();
+    if (filter === 'all') return base;
+    const matched = base.filter((e) => e.wallet.id === filter);
+    return matched.length > 0 ? matched : base;
+  };
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await refetch();
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const patchDraft = (walletId: string, patch: Partial<WalletDraft>) => {
     setDrafts((prev) => {
@@ -236,7 +316,6 @@ export default function WalletSettings() {
       });
       await refetch();
     } catch (err) {
-      // The server's own sentence, verbatim.
       setStatus({
         tone: 'danger',
         text: err instanceof Error ? err.message : 'Could not save the wallet settings.',
@@ -427,8 +506,72 @@ export default function WalletSettings() {
       <div class="wc-page-header">
         <div>
           <h1>Wallet settings</h1>
-          <div class="wc-breadcrumb">Wallets / Rules &amp; key bindings</div>
+          <div class="wc-breadcrumb">
+            Controls, governor overrides &amp; key bindings
+            <Show when={bundle()}>
+              {' · '}
+              {activeEntries().length} active
+              <Show when={retiredEntries().length > 0}>
+                {` · ${retiredEntries().length} retired`}
+              </Show>
+            </Show>
+          </div>
         </div>
+
+        <Show when={bundle() && (activeEntries().length > 1 || retiredEntries().length > 0)}>
+          <div class="wc-header-controls">
+            <div class="wc-wallet-tabs" role="tablist" aria-label="Filter wallets">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={walletFilter() === 'all'}
+                class={`wc-wallet-tab${walletFilter() === 'all' ? ' wc-wallet-tab--active' : ''}`}
+                onClick={() => setWalletFilter('all')}
+              >
+                All active
+              </button>
+              <For each={activeEntries()}>
+                {(entry) => (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={walletFilter() === entry.wallet.id}
+                    class={`wc-wallet-tab${
+                      walletFilter() === entry.wallet.id ? ' wc-wallet-tab--active' : ''
+                    }`}
+                    onClick={() => setWalletFilter(entry.wallet.id)}
+                  >
+                    {shortWalletTab(entry.wallet)}
+                  </button>
+                )}
+              </For>
+            </div>
+
+            <Show when={retiredEntries().length > 0}>
+              <button
+                type="button"
+                class={`dp-reserve-btn ${
+                  showRetired() ? 'dp-reserve-btn--release' : 'dp-reserve-btn--relock'
+                }`}
+                onClick={() => {
+                  setShowRetired((v) => !v);
+                  setWalletFilter('all');
+                }}
+              >
+                {showRetired() ? 'Hide retired' : `Show retired (${retiredEntries().length})`}
+              </button>
+            </Show>
+
+            <button
+              type="button"
+              class="btn btn--outline"
+              disabled={refreshing()}
+              onClick={() => void handleRefresh()}
+            >
+              {refreshing() ? 'Refreshing…' : 'Refresh'}
+            </button>
+          </div>
+        </Show>
       </div>
 
       <Show
@@ -452,624 +595,701 @@ export default function WalletSettings() {
           </Show>
         }
       >
-        {(data) => (
-          <>
-            <Show when={status()}>
-              {(note) => (
-                <div role={note().tone === 'danger' ? 'alert' : 'status'}>
-                  <Callout tone={note().tone === 'danger' ? 'danger' : 'info'}>
-                    <div class="wc-status-bar">
-                      <span>{note().text}</span>
-                      <Show when={note().undoAuditId}>
-                        {(auditId) => (
-                          <button
-                            type="button"
-                            class="pq-btn"
-                            disabled={acting() !== null}
-                            onClick={() => void runUndoOverride(auditId())}
-                          >
-                            {acting() === `undo:${auditId()}` ? 'Undoing…' : 'Undo'}
-                          </button>
-                        )}
-                      </Show>
-                    </div>
-                  </Callout>
-                </div>
-              )}
-            </Show>
+        {(data) => {
+          const stoppedVisible = () =>
+            data().entries.filter(
+              (e) =>
+                (showRetired() ||
+                  !isRetiredWallet(e.wallet) ||
+                  activeEntries().length === data().entries.length) &&
+                (e.state?.state === 'paused_by_owner' || e.state?.state === 'parked_by_governor'),
+            );
 
-            <Show
-              when={
-                (data().overrides?.active_count ?? 0) > 0 ||
-                data().entries.some(
-                  (e) =>
-                    e.state?.state === 'paused_by_owner' || e.state?.state === 'parked_by_governor',
-                )
-              }
-            >
-              <div
-                class="wc-override-banner"
-                role="region"
-                aria-label="Active overrides and wallet stops"
-              >
-                <div class="wc-override-banner__text">
-                  <Show when={(data().overrides?.active_count ?? 0) > 0}>
-                    <div>
-                      <strong>Active overrides ({data().overrides!.active_count}):</strong>
-                      <div class="wc-override-banner__items">
-                        <For each={data().overrides!.active}>
-                          {(item) => (
-                            <span class="wc-override-chip">
-                              <span>
-                                {item.wallet_name} · {overrideSwitchLabel(item.switch_key)} (
-                                {formatOverrideExpiry(item.expiry_mode, item.expires_at)})
-                              </span>
-                              <button
-                                type="button"
-                                class="pq-btn"
-                                disabled={acting() !== null}
-                                onClick={() => {
-                                  if (item.last_audit_id) {
-                                    void runUndoOverride(item.last_audit_id, item);
-                                  } else {
-                                    openConfirm({
-                                      kind: 'override',
-                                      walletId: item.wallet_id,
-                                      displayName: item.wallet_name,
-                                      switchKey: item.switch_key,
-                                      nextEnabled: false,
-                                      expiryMode: 'manual',
-                                      customUntil: '',
-                                    });
-                                  }
-                                }}
-                              >
-                                {item.last_audit_id ? 'Undo' : 'Turn off'}
-                              </button>
-                            </span>
-                          )}
-                        </For>
-                      </div>
-                    </div>
-                  </Show>
-                  <Show
-                    when={data().entries.some(
-                      (e) =>
-                        e.state?.state === 'paused_by_owner' ||
-                        e.state?.state === 'parked_by_governor',
-                    )}
-                  >
-                    <div>
-                      <strong>Active wallet stops:</strong>{' '}
-                      {data()
-                        .entries.filter(
-                          (e) =>
-                            e.state?.state === 'paused_by_owner' ||
-                            e.state?.state === 'parked_by_governor',
-                        )
-                        .map(
-                          (e) =>
-                            `${e.wallet.name} (${
-                              e.state?.state === 'paused_by_owner'
-                                ? 'paused by you'
-                                : 'parked by governor'
-                            })`,
-                        )
-                        .join(' · ')}
-                    </div>
-                  </Show>
-                </div>
-                <Show when={data().entries.some((e) => e.state?.state === 'paused_by_owner')}>
-                  <button
-                    type="button"
-                    class="pq-btn"
-                    disabled={acting() !== null}
-                    onClick={() => void runReleaseOthers()}
-                  >
-                    {acting() === 'release-others' ? 'Releasing…' : 'Release pause-others'}
-                  </button>
-                </Show>
-              </div>
-            </Show>
-
-            <Show
-              when={data().entries.length > 0}
-              fallback={
-                <div class="wc-state" role="status">
-                  No wallets yet. Create one in the Wallets page and it will appear here.
-                </div>
-              }
-            >
-              <For each={data().entries}>
-                {(entry) => {
-                  const draft = () => drafts()[entry.wallet.id];
-                  const displayName = () =>
-                    walletDisplayName(
-                      entry.wallet.name,
-                      entry.wallet.member_keys?.[0]?.provider ?? undefined,
-                    );
-                  const rooms = () => bindingRooms(data().keys, entry.settings.key_bindings ?? []);
-                  return (
-                    <section class="wc-panel" aria-labelledby={`wallet-${entry.wallet.id}`}>
-                      <div class="wc-panel__title" id={`wallet-${entry.wallet.id}`}>
-                        {displayName()}{' '}
-                        <span class="sub">daily line · reserve · rules · key bindings</span>
-                      </div>
-
-                      <div
-                        class="wc-manual-bar"
-                        role="region"
-                        aria-label={`Manual controls for ${displayName()}`}
-                      >
-                        <div class="wc-manual-bar__status">
-                          <Pill tone={runtimePill(entry.state).tone}>
-                            {runtimePill(entry.state).label}
-                          </Pill>
-                          <Show when={entry.state?.last_intent}>
-                            {(intent) => (
-                              <span class="wc-note">
-                                last intent: {intent().action} ({intent().at})
-                              </span>
-                            )}
-                          </Show>
-                        </div>
-                        <div class="wc-manual-bar__actions">
-                          <Show
-                            when={entry.state?.state === 'paused_by_owner'}
-                            fallback={
-                              <button
-                                type="button"
-                                class="pq-btn wc-btn--danger"
-                                disabled={acting() !== null}
-                                onClick={() =>
-                                  openConfirm({
-                                    kind: 'pause',
-                                    walletId: entry.wallet.id,
-                                    displayName: displayName(),
-                                  })
-                                }
-                              >
-                                Pause wallet
-                              </button>
-                            }
-                          >
+          return (
+            <>
+              <Show when={status()}>
+                {(note) => (
+                  <div role={note().tone === 'danger' ? 'alert' : 'status'}>
+                    <Callout tone={note().tone === 'danger' ? 'danger' : 'info'}>
+                      <div class="wc-status-bar">
+                        <span>{note().text}</span>
+                        <Show when={note().undoAuditId}>
+                          {(auditId) => (
                             <button
                               type="button"
-                              class="pq-btn pq-btn--primary"
+                              class="pq-btn"
                               disabled={acting() !== null}
-                              onClick={() =>
-                                openConfirm({
-                                  kind: 'release',
-                                  walletId: entry.wallet.id,
-                                  displayName: displayName(),
-                                })
-                              }
+                              onClick={() => void runUndoOverride(auditId())}
                             >
-                              Release wallet
+                              {acting() === `undo:${auditId()}` ? 'Undoing…' : 'Undo'}
                             </button>
-                          </Show>
-                          <button
-                            type="button"
-                            class="pq-btn"
-                            disabled={acting() !== null}
-                            onClick={() =>
-                              openConfirm({
-                                kind: 'pause-others',
-                                walletId: entry.wallet.id,
-                                displayName: displayName(),
-                              })
-                            }
-                          >
-                            Pause other wallets
-                          </button>
-                        </div>
+                          )}
+                        </Show>
                       </div>
+                    </Callout>
+                  </div>
+                )}
+              </Show>
 
-                      <Show when={pendingAction()?.walletId === entry.wallet.id}>
-                        {(() => {
-                          const act = pendingAction()!;
-                          const explanation =
-                            act.kind === 'pause'
-                              ? 'Flips governed keys OFF immediately ([park-reason=manual]). Custom-tier fallback takes over; an owner-paused wallet is never auto-released until you click Release.'
-                              : act.kind === 'release'
-                                ? 'Turns governed keys back ON and writes a resume intent. Governor budget and 5-hour caps still enforce from the next tick.'
-                                : act.kind === 'override'
-                                  ? `${act.nextEnabled ? 'Enable' : 'Disable'} "${overrideSwitchLabel(act.switchKey)}" for ${act.displayName}${
-                                      act.nextEnabled
-                                        ? ` (${
-                                            act.expiryMode === 'manual'
-                                              ? 'until you turn it off'
-                                              : act.expiryMode === 'next_curfew'
-                                                ? 'until next curfew 00:30 AST'
-                                                : `until ${act.customUntil || 'selected time'}`
-                                          })`
-                                        : ''
-                                    }. Audited with a minted ruling and 1-click Undo.${
-                                      act.nextEnabled && OVERRIDE_SWITCH_META[act.switchKey].caution
-                                        ? ` ${OVERRIDE_SWITCH_META[act.switchKey].caution}`
-                                        : ''
-                                    }`
-                                  : `Pauses every other active wallet while keeping ${act.displayName} running. Wallets with an armed drain switch are skipped.`;
-                          const confirmLabel =
-                            act.kind === 'pause'
-                              ? 'Confirm pause'
-                              : act.kind === 'release'
-                                ? 'Confirm release'
-                                : act.kind === 'override'
-                                  ? `Confirm ${act.nextEnabled ? 'enable' : 'disable'}`
-                                  : 'Confirm pause others';
-                          return (
-                            <div
-                              class="wc-confirm-box"
-                              role="alertdialog"
-                              aria-label={confirmLabel}
-                            >
-                              <p class="wc-confirm-box__text">{explanation}</p>
-                              <div class="wc-confirm-box__row">
-                                <input
-                                  type="text"
-                                  class="wc-input"
-                                  placeholder="Optional reason / note (logged to audit)"
-                                  aria-label="Manual action note"
-                                  value={actionNote()}
-                                  onInput={(e) => setActionNote(e.currentTarget.value)}
-                                />
-                                <button
-                                  type="button"
-                                  class={
-                                    act.kind === 'release' ||
-                                    (act.kind === 'override' && !act.nextEnabled)
-                                      ? 'pq-btn pq-btn--primary'
-                                      : 'pq-btn wc-btn--danger'
-                                  }
-                                  disabled={acting() !== null}
-                                  onClick={() => void confirmManualAction()}
-                                >
-                                  {acting() === entry.wallet.id ? 'Applying…' : confirmLabel}
-                                </button>
+              <Show when={(data().overrides?.active_count ?? 0) > 0 || stoppedVisible().length > 0}>
+                <div
+                  class="wc-override-banner ws-banner"
+                  role="region"
+                  aria-label="Active overrides and wallet stops"
+                >
+                  <div class="wc-override-banner__text">
+                    <Show when={(data().overrides?.active_count ?? 0) > 0}>
+                      <div>
+                        <strong>Active overrides ({data().overrides!.active_count}):</strong>
+                        <div class="wc-override-banner__items">
+                          <For each={data().overrides!.active}>
+                            {(item) => (
+                              <span class="wc-override-chip">
+                                <span>
+                                  {item.wallet_name} · {overrideSwitchLabel(item.switch_key)} (
+                                  {formatOverrideExpiry(item.expiry_mode, item.expires_at)})
+                                </span>
                                 <button
                                   type="button"
                                   class="pq-btn"
                                   disabled={acting() !== null}
-                                  onClick={() => setPendingAction(null)}
+                                  onClick={() => {
+                                    if (item.last_audit_id) {
+                                      void runUndoOverride(item.last_audit_id, item);
+                                    } else {
+                                      openConfirm({
+                                        kind: 'override',
+                                        walletId: item.wallet_id,
+                                        displayName: item.wallet_name,
+                                        switchKey: item.switch_key,
+                                        nextEnabled: false,
+                                        expiryMode: 'manual',
+                                        customUntil: '',
+                                      });
+                                    }
+                                  }}
                                 >
-                                  Cancel
+                                  {item.last_audit_id ? 'Undo' : 'Turn off'}
                                 </button>
-                              </div>
-                            </div>
-                          );
-                        })()}
-                      </Show>
-
-                      <div
-                        class="wc-switches-section"
-                        role="region"
-                        aria-label={`Governor override switches for ${displayName()}`}
-                      >
-                        <div class="wc-panel__title">
-                          Governor override switches{' '}
-                          <span class="sub">owner-only · expiry · audited · 1-click undo</span>
+                              </span>
+                            )}
+                          </For>
                         </div>
-                        <div class="wc-switches-grid">
-                          <For each={WALLET_OVERRIDE_SWITCHES}>
-                            {(switchKey) => {
-                              const walletGroup = () =>
-                                data().overrides?.wallets.find(
-                                  (w) => w.wallet_id === entry.wallet.id,
-                                );
-                              const current = () => walletGroup()?.switches[switchKey];
-                              const isOn = () => current()?.enabled === true;
-                              const meta = OVERRIDE_SWITCH_META[switchKey];
-                              const expDraft = () =>
-                                getExpiryDraft(entry.wallet.id, switchKey, current());
-                              return (
-                                <div
-                                  class={`wc-switch-card${isOn() ? ' wc-switch-card--active' : ''}`}
-                                >
-                                  <div class="wc-switch-card__head">
-                                    <span class="wc-switch-card__title">{meta.title}</span>
-                                    <Pill tone={isOn() ? 'warn' : 'neutral'}>
-                                      {isOn() ? 'ON' : 'OFF'}
-                                    </Pill>
-                                  </div>
-                                  <span class="wc-field__hint">{meta.description}</span>
-                                  <Show when={isOn()}>
-                                    <span class="wc-note">
-                                      Active{' '}
-                                      {formatOverrideExpiry(
-                                        current()!.expiry_mode,
-                                        current()!.expires_at,
-                                      )}
-                                    </span>
+                      </div>
+                    </Show>
+                    <Show when={stoppedVisible().length > 0}>
+                      <div class="ws-banner__stops">
+                        <strong>Active wallet stops:</strong>{' '}
+                        {stoppedVisible()
+                          .map(
+                            (e) =>
+                              `${e.wallet.name} (${
+                                e.state?.state === 'paused_by_owner'
+                                  ? 'paused by you'
+                                  : 'parked by governor'
+                              })`,
+                          )
+                          .join(' · ')}
+                      </div>
+                    </Show>
+                  </div>
+                  <Show when={data().entries.some((e) => e.state?.state === 'paused_by_owner')}>
+                    <button
+                      type="button"
+                      class="pq-btn"
+                      disabled={acting() !== null}
+                      onClick={() => void runReleaseOthers()}
+                    >
+                      {acting() === 'release-others' ? 'Releasing…' : 'Release pause-others'}
+                    </button>
+                  </Show>
+                </div>
+              </Show>
+
+              <Show
+                when={visibleEntries().length > 0}
+                fallback={
+                  <div class="wc-state" role="status">
+                    No wallets yet. Create one in the Wallets page and it will appear here.
+                  </div>
+                }
+              >
+                <div class="ws-list">
+                  <For each={visibleEntries()}>
+                    {(entry) => {
+                      const draft = () => drafts()[entry.wallet.id];
+                      const displayName = () =>
+                        walletDisplayName(
+                          entry.wallet.name,
+                          entry.wallet.member_keys?.[0]?.provider ?? undefined,
+                        );
+                      const rooms = () =>
+                        bindingRooms(data().keys, entry.settings.key_bindings ?? []);
+                      const retired = () =>
+                        isRetiredWallet(entry.wallet) &&
+                        activeEntries().length < data().entries.length;
+                      const boundSummary = () =>
+                        (entry.wallet.member_keys ?? [])
+                          .map((k) => `${k.label} (${k.provider})`)
+                          .join(', ');
+
+                      return (
+                        <section
+                          class={`dp-card dp-card--${walletPalette(entry.wallet, entry.state)} ws-card${
+                            retired() ? ' ws-card--retired' : ''
+                          }`}
+                          aria-labelledby={`wallet-${entry.wallet.id}`}
+                        >
+                          <div class="dp-card__stripe" aria-hidden="true" />
+                          <div class="dp-card__body ws-card__body">
+                            {/* Header: Wallet identity + live state pill + manual Pause/Release actions */}
+                            <header
+                              class="ws-card__head"
+                              role="region"
+                              aria-label={`Manual controls for ${displayName()}`}
+                            >
+                              <div class="ws-card__id">
+                                <div class="ws-card__title-row">
+                                  <h2 class="ws-card__title" id={`wallet-${entry.wallet.id}`}>
+                                    {displayName()}
+                                  </h2>
+                                  <Pill tone={runtimePill(entry.state).tone}>
+                                    {runtimePill(entry.state).label}
+                                  </Pill>
+                                  <Show when={retired()}>
+                                    <span class="dp-chip dp-chip--muted">Retired</span>
                                   </Show>
-                                  <div class="wc-switch-card__controls">
-                                    <label
-                                      class="wc-field__label"
-                                      for={`expiry-${entry.wallet.id}-${switchKey}`}
-                                    >
-                                      Expiry
-                                    </label>
-                                    <select
-                                      id={`expiry-${entry.wallet.id}-${switchKey}`}
-                                      class="wc-input"
-                                      value={expDraft().mode}
-                                      disabled={acting() !== null}
-                                      onChange={(e) =>
-                                        patchExpiryDraft(
-                                          entry.wallet.id,
-                                          switchKey,
-                                          {
-                                            mode: e.currentTarget.value as WalletOverrideExpiryMode,
-                                          },
-                                          current(),
-                                        )
-                                      }
-                                    >
-                                      <option value="manual">Until I turn it off</option>
-                                      <option value="next_curfew">
-                                        Until next curfew (00:30 AST)
-                                      </option>
-                                      <option value="until_timestamp">Custom timestamp</option>
-                                    </select>
-                                    <Show when={expDraft().mode === 'until_timestamp'}>
-                                      <input
-                                        type="datetime-local"
-                                        class="wc-input"
-                                        aria-label={`Custom expiry for ${meta.title}`}
-                                        value={expDraft().customUntil}
-                                        disabled={acting() !== null}
-                                        onInput={(e) =>
-                                          patchExpiryDraft(
-                                            entry.wallet.id,
-                                            switchKey,
-                                            { customUntil: e.currentTarget.value },
-                                            current(),
-                                          )
-                                        }
-                                      />
-                                    </Show>
+                                </div>
+                                <div class="ws-card__meta">
+                                  <Show when={boundSummary()}>
+                                    <span>Keys: {boundSummary()}</span>
+                                  </Show>
+                                  <Show when={entry.state?.last_intent}>
+                                    {(intent) => (
+                                      <span>
+                                        {' · '}last intent: {intent().action} (
+                                        {fmtAuditTime(intent().at)})
+                                      </span>
+                                    )}
+                                  </Show>
+                                </div>
+                              </div>
+
+                              <div class="ws-card__actions">
+                                <Show
+                                  when={entry.state?.state === 'paused_by_owner'}
+                                  fallback={
                                     <button
                                       type="button"
-                                      class={isOn() ? 'pq-btn' : 'pq-btn pq-btn--primary'}
+                                      class="pq-btn wc-btn--danger"
                                       disabled={acting() !== null}
                                       onClick={() =>
                                         openConfirm({
-                                          kind: 'override',
+                                          kind: 'pause',
                                           walletId: entry.wallet.id,
                                           displayName: displayName(),
-                                          switchKey,
-                                          nextEnabled: !isOn(),
-                                          expiryMode: expDraft().mode,
-                                          customUntil: expDraft().customUntil,
                                         })
                                       }
                                     >
-                                      {isOn() ? `Turn off ${meta.title}` : `Turn on ${meta.title}`}
+                                      Pause wallet
                                     </button>
-                                  </div>
-                                </div>
-                              );
-                            }}
-                          </For>
-                        </div>
-                      </div>
-
-                      <div class="wc-budget-line__grid">
-                        <div>
-                          <label class="wc-field__label" for={`base-${entry.wallet.id}`}>
-                            Daily base (%)
-                          </label>
-                          <input
-                            id={`base-${entry.wallet.id}`}
-                            class="wc-input"
-                            inputmode="decimal"
-                            type="text"
-                            value={draft()?.base_pct ?? ''}
-                            aria-describedby={`base-hint-${entry.wallet.id}`}
-                            onInput={(e) =>
-                              patchDraft(entry.wallet.id, { base_pct: e.currentTarget.value })
-                            }
-                          />
-                          <span class="wc-field__hint" id={`base-hint-${entry.wallet.id}`}>
-                            % of the weekly pool allowed per ration day. Empty leaves the server
-                            value.
-                          </span>
-                        </div>
-
-                        <div>
-                          <label class="wc-field__label" for={`reserve-${entry.wallet.id}`}>
-                            Reserve (%)
-                          </label>
-                          <input
-                            id={`reserve-${entry.wallet.id}`}
-                            class="wc-input"
-                            inputmode="decimal"
-                            type="text"
-                            value={draft()?.reserve_pct ?? ''}
-                            aria-describedby={`reserve-hint-${entry.wallet.id}`}
-                            onInput={(e) =>
-                              patchDraft(entry.wallet.id, { reserve_pct: e.currentTarget.value })
-                            }
-                          />
-                          <span class="wc-field__hint" id={`reserve-hint-${entry.wallet.id}`}>
-                            Kept back for this wallet (0–100). Empty = the governor's own reserve.
-                          </span>
-                        </div>
-
-                        <div>
-                          <span class="wc-field__label" id={`rollover-label-${entry.wallet.id}`}>
-                            Rollover
-                          </span>
-                          <div role="group" aria-labelledby={`rollover-label-${entry.wallet.id}`}>
-                            <label class="wc-field__label" for={`rollover-${entry.wallet.id}`}>
-                              <input
-                                id={`rollover-${entry.wallet.id}`}
-                                type="checkbox"
-                                checked={draft()?.rollover_enabled ?? false}
-                                onChange={(e) =>
-                                  patchDraft(entry.wallet.id, {
-                                    rollover_enabled: e.currentTarget.checked,
-                                  })
-                                }
-                              />{' '}
-                              Replay completed-day surplus
-                            </label>
-                            <span class="wc-field__hint">
-                              When off, yesterday's surplus is not replayed into the next day.
-                            </span>
-                          </div>
-                        </div>
-
-                        <div>
-                          <span class="wc-field__label" id={`pause-label-${entry.wallet.id}`}>
-                            Cross-class pause
-                          </span>
-                          <div role="group" aria-labelledby={`pause-label-${entry.wallet.id}`}>
-                            <label class="wc-field__label" for={`pause-${entry.wallet.id}`}>
-                              <input
-                                id={`pause-${entry.wallet.id}`}
-                                type="checkbox"
-                                checked={draft()?.cross_class_pause ?? false}
-                                onChange={(e) =>
-                                  patchDraft(entry.wallet.id, {
-                                    cross_class_pause: e.currentTarget.checked,
-                                  })
-                                }
-                              />{' '}
-                              Pause the whole provider class
-                            </label>
-                            <span class="wc-field__hint">
-                              When on, pausing this wallet also pauses its class.
-                            </span>
-                          </div>
-                        </div>
-
-                        <div>
-                          <span class="wc-field__label">Save</span>
-                          <button
-                            class="btn btn--primary"
-                            type="button"
-                            disabled={saving() === entry.wallet.id}
-                            onClick={() => void save(entry, data().keys)}
-                          >
-                            {saving() === entry.wallet.id ? 'Saving…' : 'Save & mint ruling'}
-                          </button>
-                          <span class="wc-field__hint">
-                            Writes an audit row and mints a decisions-ledger ruling.
-                          </span>
-                        </div>
-                      </div>
-
-                      <div class="wc-panel" aria-labelledby={`keys-${entry.wallet.id}`}>
-                        <div class="wc-panel__title" id={`keys-${entry.wallet.id}`}>
-                          Key bindings{' '}
-                          <span class="sub">which registered key serves each room</span>
-                        </div>
-                        <Show
-                          when={rooms().length > 0}
-                          fallback={
-                            <div class="wc-state" role="status">
-                              No registered keys to bind.
-                            </div>
-                          }
-                        >
-                          <For each={rooms()}>
-                            {(room) => {
-                              const options = () => keysForRoom(data().keys, room);
-                              const selected = () => draft()?.bindings[room] ?? '';
-                              const boundLabel = () =>
-                                entry.settings.key_bindings?.find((b) => b.room === room)?.label ??
-                                'not bound';
-                              return (
-                                <div>
-                                  <label
-                                    class="wc-field__label"
-                                    for={`binding-${entry.wallet.id}-${room}`}
-                                  >
-                                    {room} room
-                                  </label>
-                                  <select
-                                    id={`binding-${entry.wallet.id}-${room}`}
-                                    class="wc-input"
-                                    value={selected()}
-                                    aria-describedby={`binding-hint-${entry.wallet.id}-${room}`}
-                                    onChange={(e) =>
-                                      setBinding(entry.wallet.id, room, e.currentTarget.value)
+                                  }
+                                >
+                                  <button
+                                    type="button"
+                                    class="pq-btn pq-btn--primary"
+                                    disabled={acting() !== null}
+                                    onClick={() =>
+                                      openConfirm({
+                                        kind: 'release',
+                                        walletId: entry.wallet.id,
+                                        displayName: displayName(),
+                                      })
                                     }
                                   >
-                                    <option value="">— no key —</option>
-                                    <For each={options()}>
-                                      {(key) => (
-                                        <option value={key.id}>
-                                          {key.label} · {key.provider}
-                                          {key.bound_wallet_id ? ' (bound elsewhere)' : ''}
-                                        </option>
-                                      )}
-                                    </For>
-                                  </select>
-                                  <span
-                                    class="wc-field__hint"
-                                    id={`binding-hint-${entry.wallet.id}-${room}`}
-                                  >
-                                    Currently {boundLabel()}. Saving replaces this wallet's keys
-                                    with exactly the ones selected here.
-                                  </span>
-                                </div>
-                              );
-                            }}
-                          </For>
-                        </Show>
-                      </div>
+                                    Release wallet
+                                  </button>
+                                </Show>
+                                <button
+                                  type="button"
+                                  class="pq-btn"
+                                  disabled={acting() !== null}
+                                  onClick={() =>
+                                    openConfirm({
+                                      kind: 'pause-others',
+                                      walletId: entry.wallet.id,
+                                      displayName: displayName(),
+                                    })
+                                  }
+                                >
+                                  Pause other wallets
+                                </button>
+                              </div>
+                            </header>
 
-                      <div class="wc-panel" aria-labelledby={`audit-${entry.wallet.id}`}>
-                        <div class="wc-panel__title" id={`audit-${entry.wallet.id}`}>
-                          Audit &amp; rulings <span class="sub">server-written</span>
-                        </div>
-                        <Show
-                          when={entry.audit.length > 0}
-                          fallback={
-                            <div class="wc-state" role="status">
-                              No audit rows yet.
+                            {/* Inline confirmation dialog */}
+                            <Show when={pendingAction()?.walletId === entry.wallet.id}>
+                              {(() => {
+                                const act = pendingAction()!;
+                                const explanation =
+                                  act.kind === 'pause'
+                                    ? 'Flips governed keys OFF immediately ([park-reason=manual]). Custom-tier fallback takes over; an owner-paused wallet is never auto-released until you click Release.'
+                                    : act.kind === 'release'
+                                      ? 'Turns governed keys back ON and writes a resume intent. Governor budget and 5-hour caps still enforce from the next tick.'
+                                      : act.kind === 'override'
+                                        ? `${act.nextEnabled ? 'Enable' : 'Disable'} "${overrideSwitchLabel(act.switchKey)}" for ${act.displayName}${
+                                            act.nextEnabled
+                                              ? ` (${
+                                                  act.expiryMode === 'manual'
+                                                    ? 'until you turn it off'
+                                                    : act.expiryMode === 'next_curfew'
+                                                      ? 'until next curfew 00:30 AST'
+                                                      : `until ${act.customUntil || 'selected time'}`
+                                                })`
+                                              : ''
+                                          }. Audited with a minted ruling and 1-click Undo.${
+                                            act.nextEnabled &&
+                                            OVERRIDE_SWITCH_META[act.switchKey].caution
+                                              ? ` ${OVERRIDE_SWITCH_META[act.switchKey].caution}`
+                                              : ''
+                                          }`
+                                        : `Pauses every other active wallet while keeping ${act.displayName} running. Wallets with an armed drain switch are skipped.`;
+                                const confirmLabel =
+                                  act.kind === 'pause'
+                                    ? 'Confirm pause'
+                                    : act.kind === 'release'
+                                      ? 'Confirm release'
+                                      : act.kind === 'override'
+                                        ? `Confirm ${act.nextEnabled ? 'enable' : 'disable'}`
+                                        : 'Confirm pause others';
+                                return (
+                                  <div
+                                    class="wc-confirm-box ws-confirm"
+                                    role="alertdialog"
+                                    aria-label={confirmLabel}
+                                  >
+                                    <p class="wc-confirm-box__text">{explanation}</p>
+                                    <div class="wc-confirm-box__row">
+                                      <input
+                                        type="text"
+                                        class="wc-input"
+                                        placeholder="Optional reason / note (logged to audit)"
+                                        aria-label="Manual action note"
+                                        value={actionNote()}
+                                        onInput={(e) => setActionNote(e.currentTarget.value)}
+                                      />
+                                      <button
+                                        type="button"
+                                        class={
+                                          act.kind === 'release' ||
+                                          (act.kind === 'override' && !act.nextEnabled)
+                                            ? 'pq-btn pq-btn--primary'
+                                            : 'pq-btn wc-btn--danger'
+                                        }
+                                        disabled={acting() !== null}
+                                        onClick={() => void confirmManualAction()}
+                                      >
+                                        {acting() === entry.wallet.id ? 'Applying…' : confirmLabel}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        class="pq-btn"
+                                        disabled={acting() !== null}
+                                        onClick={() => setPendingAction(null)}
+                                      >
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })()}
+                            </Show>
+
+                            {/* Section 1: Governor override switches (compact 2x2 grid) */}
+                            <div
+                              class="ws-section"
+                              role="region"
+                              aria-label={`Governor override switches for ${displayName()}`}
+                            >
+                              <div class="ws-section__head">
+                                <h3>Governor override switches</h3>
+                                <span class="ws-section__sub">
+                                  audited · timed expiry · 1-click undo
+                                </span>
+                              </div>
+                              <div class="ws-switches-grid">
+                                <For each={WALLET_OVERRIDE_SWITCHES}>
+                                  {(switchKey) => {
+                                    const walletGroup = () =>
+                                      data().overrides?.wallets.find(
+                                        (w) => w.wallet_id === entry.wallet.id,
+                                      );
+                                    const current = () => walletGroup()?.switches[switchKey];
+                                    const isOn = () => current()?.enabled === true;
+                                    const meta = OVERRIDE_SWITCH_META[switchKey];
+                                    const expDraft = () =>
+                                      getExpiryDraft(entry.wallet.id, switchKey, current());
+                                    return (
+                                      <div
+                                        class={`ws-switch-tile${
+                                          isOn() ? ' ws-switch-tile--active' : ''
+                                        }`}
+                                      >
+                                        <div class="ws-switch-tile__top">
+                                          <span class="ws-switch-tile__title">{meta.title}</span>
+                                          <Pill tone={isOn() ? 'warn' : 'neutral'}>
+                                            {isOn() ? 'ON' : 'OFF'}
+                                          </Pill>
+                                        </div>
+                                        <p class="ws-switch-tile__desc">{meta.description}</p>
+                                        <Show when={isOn()}>
+                                          <div class="ws-switch-tile__expiry-note">
+                                            Active{' '}
+                                            {formatOverrideExpiry(
+                                              current()!.expiry_mode,
+                                              current()!.expires_at,
+                                            )}
+                                          </div>
+                                        </Show>
+                                        <div class="ws-switch-tile__footer">
+                                          <label
+                                            class="sr-only"
+                                            for={`expiry-${entry.wallet.id}-${switchKey}`}
+                                          >
+                                            Expiry
+                                          </label>
+                                          <select
+                                            id={`expiry-${entry.wallet.id}-${switchKey}`}
+                                            class="wc-input ws-switch-tile__select"
+                                            value={expDraft().mode}
+                                            disabled={acting() !== null}
+                                            onChange={(e) =>
+                                              patchExpiryDraft(
+                                                entry.wallet.id,
+                                                switchKey,
+                                                {
+                                                  mode: e.currentTarget
+                                                    .value as WalletOverrideExpiryMode,
+                                                },
+                                                current(),
+                                              )
+                                            }
+                                          >
+                                            <option value="manual">Until turned off</option>
+                                            <option value="next_curfew">
+                                              Until curfew (00:30 AST)
+                                            </option>
+                                            <option value="until_timestamp">Custom time…</option>
+                                          </select>
+                                          <button
+                                            type="button"
+                                            class={isOn() ? 'pq-btn' : 'pq-btn pq-btn--primary'}
+                                            disabled={acting() !== null}
+                                            onClick={() =>
+                                              openConfirm({
+                                                kind: 'override',
+                                                walletId: entry.wallet.id,
+                                                displayName: displayName(),
+                                                switchKey,
+                                                nextEnabled: !isOn(),
+                                                expiryMode: expDraft().mode,
+                                                customUntil: expDraft().customUntil,
+                                              })
+                                            }
+                                          >
+                                            {isOn()
+                                              ? `Turn off ${meta.title}`
+                                              : `Turn on ${meta.title}`}
+                                          </button>
+                                        </div>
+                                        <Show when={expDraft().mode === 'until_timestamp'}>
+                                          <input
+                                            type="datetime-local"
+                                            class="wc-input ws-switch-tile__datetime"
+                                            aria-label={`Custom expiry for ${meta.title}`}
+                                            value={expDraft().customUntil}
+                                            disabled={acting() !== null}
+                                            onInput={(e) =>
+                                              patchExpiryDraft(
+                                                entry.wallet.id,
+                                                switchKey,
+                                                { customUntil: e.currentTarget.value },
+                                                current(),
+                                              )
+                                            }
+                                          />
+                                        </Show>
+                                      </div>
+                                    );
+                                  }}
+                                </For>
+                              </div>
                             </div>
-                          }
-                        >
-                          <div class="wc-trail">
-                            <For each={entry.audit}>
-                              {(row) => (
-                                <div class="wc-trail__row">
-                                  <span class="wc-trail__time">{row.created_at}</span>
-                                  <div class="wc-trail__body">
-                                    {row.action}
-                                    <Show when={row.ruling_id}>
-                                      <span class="wc-ruling-chip">{row.ruling_id}</span>
-                                    </Show>
+
+                            {/* Section 2: Clean 2-column configuration (Daily Rules + Key Bindings) */}
+                            <div class="ws-config-grid">
+                              <div class="ws-subpanel">
+                                <div class="ws-section__head">
+                                  <h3>Daily ration &amp; rules</h3>
+                                  <span class="ws-section__sub">governor defaults if blank</span>
+                                </div>
+
+                                <div class="ws-input-pair">
+                                  <div class="ws-field">
+                                    <label class="wc-field__label" for={`base-${entry.wallet.id}`}>
+                                      Daily base (%)
+                                    </label>
+                                    <input
+                                      id={`base-${entry.wallet.id}`}
+                                      class="wc-input"
+                                      inputmode="decimal"
+                                      type="text"
+                                      placeholder="Governor default"
+                                      value={draft()?.base_pct ?? ''}
+                                      aria-describedby={`base-hint-${entry.wallet.id}`}
+                                      onInput={(e) =>
+                                        patchDraft(entry.wallet.id, {
+                                          base_pct: e.currentTarget.value,
+                                        })
+                                      }
+                                    />
+                                    <span
+                                      class="wc-field__hint"
+                                      id={`base-hint-${entry.wallet.id}`}
+                                    >
+                                      % of pool per ration day.
+                                    </span>
+                                  </div>
+
+                                  <div class="ws-field">
+                                    <label
+                                      class="wc-field__label"
+                                      for={`reserve-${entry.wallet.id}`}
+                                    >
+                                      Reserve (%)
+                                    </label>
+                                    <input
+                                      id={`reserve-${entry.wallet.id}`}
+                                      class="wc-input"
+                                      inputmode="decimal"
+                                      type="text"
+                                      placeholder="Governor default"
+                                      value={draft()?.reserve_pct ?? ''}
+                                      aria-describedby={`reserve-hint-${entry.wallet.id}`}
+                                      onInput={(e) =>
+                                        patchDraft(entry.wallet.id, {
+                                          reserve_pct: e.currentTarget.value,
+                                        })
+                                      }
+                                    />
+                                    <span
+                                      class="wc-field__hint"
+                                      id={`reserve-hint-${entry.wallet.id}`}
+                                    >
+                                      Held back (0–100); empty = governor.
+                                    </span>
                                   </div>
                                 </div>
-                              )}
-                            </For>
+
+                                <div class="ws-checkboxes">
+                                  <div
+                                    class="ws-check-row"
+                                    role="group"
+                                    aria-labelledby={`rollover-label-${entry.wallet.id}`}
+                                  >
+                                    <span class="sr-only" id={`rollover-label-${entry.wallet.id}`}>
+                                      Rollover
+                                    </span>
+                                    <label
+                                      class="ws-check-label"
+                                      for={`rollover-${entry.wallet.id}`}
+                                    >
+                                      <input
+                                        id={`rollover-${entry.wallet.id}`}
+                                        type="checkbox"
+                                        checked={draft()?.rollover_enabled ?? false}
+                                        onChange={(e) =>
+                                          patchDraft(entry.wallet.id, {
+                                            rollover_enabled: e.currentTarget.checked,
+                                          })
+                                        }
+                                      />
+                                      <span>
+                                        <strong>Rollover</strong> — replay completed-day surplus
+                                      </span>
+                                    </label>
+                                  </div>
+
+                                  <div
+                                    class="ws-check-row"
+                                    role="group"
+                                    aria-labelledby={`pause-label-${entry.wallet.id}`}
+                                  >
+                                    <span class="sr-only" id={`pause-label-${entry.wallet.id}`}>
+                                      Cross-class pause
+                                    </span>
+                                    <label class="ws-check-label" for={`pause-${entry.wallet.id}`}>
+                                      <input
+                                        id={`pause-${entry.wallet.id}`}
+                                        type="checkbox"
+                                        checked={draft()?.cross_class_pause ?? false}
+                                        onChange={(e) =>
+                                          patchDraft(entry.wallet.id, {
+                                            cross_class_pause: e.currentTarget.checked,
+                                          })
+                                        }
+                                      />
+                                      <span>
+                                        <strong>Cross-class pause</strong> — pause whole provider
+                                        class
+                                      </span>
+                                    </label>
+                                  </div>
+                                </div>
+
+                                <div class="ws-save-bar">
+                                  <button
+                                    class="btn btn--primary"
+                                    type="button"
+                                    disabled={saving() === entry.wallet.id}
+                                    onClick={() => void save(entry, data().keys)}
+                                  >
+                                    {saving() === entry.wallet.id
+                                      ? 'Saving…'
+                                      : 'Save & mint ruling'}
+                                  </button>
+                                  <span class="ws-section__sub">
+                                    Saves rules &amp; key bindings together
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div class="ws-subpanel" aria-labelledby={`keys-${entry.wallet.id}`}>
+                                <div class="ws-section__head">
+                                  <h3 id={`keys-${entry.wallet.id}`}>Key bindings</h3>
+                                  <span class="ws-section__sub">registered key per room</span>
+                                </div>
+
+                                <Show
+                                  when={rooms().length > 0}
+                                  fallback={
+                                    <div class="wc-state" role="status">
+                                      No registered keys to bind.
+                                    </div>
+                                  }
+                                >
+                                  <div class="ws-bindings-list">
+                                    <For each={rooms()}>
+                                      {(room) => {
+                                        const options = () => keysForRoom(data().keys, room);
+                                        const selected = () => draft()?.bindings[room] ?? '';
+                                        const boundLabel = () =>
+                                          entry.settings.key_bindings?.find((b) => b.room === room)
+                                            ?.label ?? 'not bound';
+                                        return (
+                                          <div class="ws-binding-row">
+                                            <div class="ws-binding-row__head">
+                                              <label
+                                                class="wc-field__label"
+                                                for={`binding-${entry.wallet.id}-${room}`}
+                                              >
+                                                {room} room
+                                              </label>
+                                              <span
+                                                class="ws-binding-row__current"
+                                                id={`binding-hint-${entry.wallet.id}-${room}`}
+                                              >
+                                                Current: {boundLabel()}
+                                              </span>
+                                            </div>
+                                            <select
+                                              id={`binding-${entry.wallet.id}-${room}`}
+                                              class="wc-input"
+                                              value={selected()}
+                                              aria-describedby={`binding-hint-${entry.wallet.id}-${room}`}
+                                              onChange={(e) =>
+                                                setBinding(
+                                                  entry.wallet.id,
+                                                  room,
+                                                  e.currentTarget.value,
+                                                )
+                                              }
+                                            >
+                                              <option value="">— no key —</option>
+                                              <For each={options()}>
+                                                {(key) => (
+                                                  <option value={key.id}>
+                                                    {key.label} · {key.provider}
+                                                    {key.bound_wallet_id
+                                                      ? ' (bound elsewhere)'
+                                                      : ''}
+                                                  </option>
+                                                )}
+                                              </For>
+                                            </select>
+                                          </div>
+                                        );
+                                      }}
+                                    </For>
+                                  </div>
+                                </Show>
+                              </div>
+                            </div>
+
+                            {/* Section 3: Collapsible Audit & Rulings trail */}
+                            <details
+                              class="ws-audit"
+                              open={entry.audit.length > 0 && entry.audit.length <= 4}
+                              aria-labelledby={`audit-${entry.wallet.id}`}
+                            >
+                              <summary class="ws-audit__summary" id={`audit-${entry.wallet.id}`}>
+                                <span>
+                                  Audit &amp; rulings{' '}
+                                  <span class="ws-section__sub">
+                                    ({entry.audit.length} server-written)
+                                  </span>
+                                </span>
+                                <Show when={entry.audit[0]?.ruling_id}>
+                                  <span class="wc-ruling-chip">{entry.audit[0].ruling_id}</span>
+                                </Show>
+                              </summary>
+                              <Show
+                                when={entry.audit.length > 0}
+                                fallback={
+                                  <div class="wc-state" role="status">
+                                    No audit rows yet.
+                                  </div>
+                                }
+                              >
+                                <div class="wc-trail ws-audit__trail">
+                                  <For each={entry.audit}>
+                                    {(row) => (
+                                      <div class="wc-trail__row">
+                                        <span class="wc-trail__time">
+                                          {fmtAuditTime(row.created_at)}
+                                        </span>
+                                        <div class="wc-trail__body">
+                                          <span>{row.action}</span>
+                                          <Show when={row.ruling_id}>
+                                            <span class="wc-ruling-chip">{row.ruling_id}</span>
+                                          </Show>
+                                        </div>
+                                      </div>
+                                    )}
+                                  </For>
+                                </div>
+                              </Show>
+                            </details>
                           </div>
-                        </Show>
-                        <p class="wc-note">
-                          <Pill tone="neutral">
-                            {entry.settings.rollover_enabled ? 'rollover on' : 'rollover off'}
-                          </Pill>{' '}
-                          <Pill tone="neutral">
-                            {entry.settings.cross_class_pause
-                              ? 'cross-class pause on'
-                              : 'cross-class pause off'}
-                          </Pill>
-                          {entry.settings.updated_at ? (
-                            <span class="wc-note"> · last change {entry.settings.updated_at}</span>
-                          ) : null}
-                        </p>
-                      </div>
-                    </section>
-                  );
-                }}
-              </For>
-            </Show>
-          </>
-        )}
+                        </section>
+                      );
+                    }}
+                  </For>
+                </div>
+              </Show>
+            </>
+          );
+        }}
       </Show>
     </>
   );
