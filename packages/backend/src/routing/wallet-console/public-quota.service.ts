@@ -881,13 +881,9 @@ export class PublicQuotaService {
       const todayAllocationPct = round((dailyTarget / weeklyTarget) * 100, 2); // e.g. 14.29%
       const basePct = round(todayAllocationPct * 0.75, 2); // e.g. 10.72%
       const reservePct = round(Math.max(0, todayAllocationPct - basePct), 2); // e.g. 3.57%
-      const todayUsedPct = round(
-        Math.min(todayAllocationPct, (counter.today / weeklyTarget) * 100),
-        2,
-      );
-      const todayLeftPctPts = round(Math.max(0, todayAllocationPct - todayUsedPct), 2);
-      const leftTodayPct =
-        todayAllocationPct > 0 ? round((todayLeftPctPts / todayAllocationPct) * 100, 2) : 0;
+      const todayUsedPct = round(Math.min(basePct, (counter.today / weeklyTarget) * 100), 2);
+      const todayLeftPctPts = round(Math.max(0, basePct - todayUsedPct), 2);
+      const leftTodayPct = basePct > 0 ? round((todayLeftPctPts / basePct) * 100, 2) : 0;
       const dayResetsAt = nextUtcClockIso(nowMs, 10, 5);
       // Next Monday 10:05Z for weekly rolling window anchor
       const d = new Date(nowMs);
@@ -901,9 +897,9 @@ export class PublicQuotaService {
         plan_name: 'Google AI / Antigravity',
         source: 'google-ai-pro',
         used_today_pct: todayUsedPct,
-        allowed_today_pct: todayAllocationPct,
+        allowed_today_pct: basePct,
         base_pct: basePct,
-        reserve_today_pct: reservePct,
+        reserve_today_pct: 0,
         rollover_pct: 0,
         day_resets_at: dayResetsAt,
         five_h_used_pct: round(
@@ -927,14 +923,14 @@ export class PublicQuotaService {
         published: true,
         left_overall_pct: weeklyLeftPct,
         left_overall: weeklyLeftPct,
-        today_allocation: todayAllocationPct,
+        today_allocation: basePct,
         today_used: todayUsedPct,
         today_left: todayLeftPctPts,
         left_today: todayLeftPctPts,
         left_today_pct: leftTodayPct,
         allocation_unit: 'percent',
-        reserve_locked: 0,
-        reserve_unlockable: reservePct,
+        reserve_locked: reservePct,
+        reserve_unlockable: 0,
         state: 'running',
         state_code: 'running',
         unlocks_at: dayResetsAt,
@@ -1049,13 +1045,13 @@ export class PublicQuotaService {
       const dailySharePct = round(leftOverall / daysLeft, 2);
       basePct = round(dailySharePct * 0.75, 2);
       const reservePct = round(Math.max(0, dailySharePct - basePct), 2);
-      todayAllocation = dailySharePct;
+      todayAllocation = basePct;
       todayUsed =
         state.used_today !== null && state.credits_total !== null && state.credits_total > 0
           ? round((state.used_today / state.credits_total) * 100, 2)
           : 0;
-      if (reserveUnlockable === null) reserveUnlockable = reservePct;
-      if (reserveLocked === null) reserveLocked = 0;
+      if (reserveLocked === null) reserveLocked = reservePct;
+      if (reserveUnlockable === null) reserveUnlockable = 0;
     }
 
     const todayLeft =

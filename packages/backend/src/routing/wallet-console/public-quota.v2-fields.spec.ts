@@ -489,9 +489,9 @@ describe('public quota RET-1008-A (ALIBABA card + day trio, readings only)', () 
     // locked stays null and the unlockable falls back to the formula strip.
     expect(byName.MAIN.reserve_locked).toBeNull();
     expect(byName.MAIN.reserve_unlockable).toBe(4.285714);
-    // ALIBABA derives daily fair-share + 25% unlocked reserve cushion when governor has no credit cap.
-    expect(byName.ALIBABA.reserve_locked).toBe(0);
-    expect(byName.ALIBABA.reserve_unlockable).toBeGreaterThan(0);
+    // ALIBABA derives daily base allowance + 25% LOCKED reserve cushion by default.
+    expect(byName.ALIBABA.reserve_locked).toBeGreaterThan(0);
+    expect(byName.ALIBABA.reserve_unlockable).toBe(0);
     expect(byName.ALIBABA.left_today_pct).toBeGreaterThan(0);
   });
 
