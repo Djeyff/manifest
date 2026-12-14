@@ -553,7 +553,7 @@ describe('public quota RET-1008-A (ALIBABA card + day trio, readings only)', () 
     expect(Object.keys(feed.wallets.MAIN).sort()).toEqual([...V1_ROW_KEYS].sort());
   });
 
-  it('publishes OPENAI (Codex Pro 100) first with live weekly/5h/left_today and reserve math', async () => {
+  it('publishes OPENAI (Codex Pro 100) first with Owner-v4.2 chained weekly/daily math (locked by default, unlocked via env)', async () => {
     const snap = snapshot(
       { RCR: 72, CCR: 72, 'RCR MM': 87, 'CCR MM': 87, 'RCR Backup': 5 },
       NOW.toISOString(),
@@ -564,8 +564,94 @@ describe('public quota RET-1008-A (ALIBABA card + day trio, readings only)', () 
       five_h_pct_left: 100,
       five_h_reset_at: null,
       weekly_pct_left: 90,
-      weekly_reset_at: '2026-12-20T21:43:25Z',
-      plan_level: 'pro',
+      // 6d 11h after NOW (2026-11-23T10:30Z) => futureDays = 6 => Day 1 of 7
+      weekly_reset_at: '2026-11-29T21:43:25Z',
+      plan_level: 'prolite',
+      subscription_status: 'active',
+      seen_at: NOW.toISOString(),
+      polled_at: NOW.toISOString(),
+      error: null,
+    };
+    // Default: reserve LOCKED (10.0% base + 4.29% locked reserve = 14.29%/day).
+    const feedLocked = await makeService(makeQuota(snap), makeRepos()).feed();
+    const codexLocked = feedLocked.wallets_v2[0];
+    expect(codexLocked.name).toBe('OPENAI');
+    expect(codexLocked.display_name).toBe('CODEX (OpenAI Pro 100)');
+    expect(codexLocked.color).toBe('teal');
+    expect(codexLocked.published).toBe(true);
+    expect(codexLocked.stale).toBe(false);
+    expect(codexLocked.weekly_pct_left).toBe(90);
+    expect(codexLocked.five_h_used_pct).toBe(0);
+    expect(codexLocked.base_pct).toBe(10);
+    expect(codexLocked.today_allocation).toBe(10);
+    expect(codexLocked.today_used).toBe(10);
+    expect(codexLocked.today_left).toBe(0);
+    expect(codexLocked.reserve_locked).toBe(4.29);
+    expect(codexLocked.reserve_unlockable).toBe(0);
+    expect(codexLocked.left_today_pct).toBe(0);
+
+    // Explicitly unlocked for today: 14.29% total allowance, 4.29% left (30% of today).
+    process.env.OPENAI_RESERVE_UNLOCKED = '1';
+    try {
+      const feedUnlocked = await makeService(makeQuota(snap), makeRepos()).feed();
+      const codex = feedUnlocked.wallets_v2[0];
+      expect(codex.base_pct).toBe(10);
+      expect(codex.today_allocation).toBe(14.29);
+      expect(codex.today_used).toBe(10);
+      expect(codex.today_left).toBe(4.29);
+      expect(codex.reserve_unlockable).toBe(4.29);
+      expect(codex.reserve_locked).toBe(0);
+      expect(codex.left_today_pct).toBeCloseTo(30.02, 1);
+      expect(codex.state_code).toBe('running');
+    } finally {
+      delete process.env.OPENAI_RESERVE_UNLOCKED;
+    }
+  });
+
+  it('ALIBABA Day 10 of 30 chained math: 20d 23h left => 66.67% floor w/ reserve, 67.50% base floor, chains prior underspend', async () => {
+    // 20d 23h after NOW (2026-11-23T10:30:00Z) => 2026-12-14T09:30:00Z => futureDays = 20 (Day 10 of 30).
+    // Monthly left = 69.53%, used_today = 12232 / 200000 = 6.12% => day_start_left = 75.65%.
+    // Floor w/ reserve = 20 * 3.3333% = 66.67%; locked reserve = 0.83%; base floor = 67.50%.
+    // Today base allocation = 75.65 - 67.50 = 8.15%; today left = 8.15 - 6.12 = 2.03% (24.91% of today left!).
+    process.env.MANIFEST_ALIBABA_CREDITS_FILE = writeMeterFile({
+      stale: false,
+      error: null,
+      read_at: '2026-11-23T10:29:00.000Z',
+      reset_at: '2026-12-14T09:30:00.000Z',
+      credits_total: 200000,
+      credits_left: 139060,
+      pct_left: 69.53,
+      used_today: 12232,
+    });
+    const feed = await freshFeed();
+    const ali = feed.wallets_v2.find((c) => c.name === 'ALIBABA')!;
+    expect(ali.allocation_unit).toBe('percent');
+    expect(ali.base_pct).toBe(2.5);
+    expect(ali.reserve_locked).toBe(0.83);
+    expect(ali.reserve_unlockable).toBe(0);
+    expect(ali.today_allocation).toBeCloseTo(8.15, 1);
+    expect(ali.today_used).toBeCloseTo(6.12, 1);
+    expect(ali.today_left).toBeCloseTo(2.03, 1);
+    expect(ali.left_today_pct).toBeCloseTo(24.91, 0);
+    expect(ali.rollover_pct).toBeCloseTo(5.65, 1);
+  });
+
+  it('OPENAI Day 2+ chained rollover does not clamp weekly spend as single-day spend', async () => {
+    const snap = snapshot(
+      { RCR: 72, CCR: 72, 'RCR MM': 87, 'CCR MM': 87, 'RCR Backup': 5 },
+      NOW.toISOString(),
+    );
+    // 5d 5h left => futureDays = 5 => Day 2 of 7.
+    // floorWithReserve = 5 * 14.2857 = 71.43%; locked reserve = 4.29%; baseFloor = 75.71%.
+    // weekly_pct_left = 85% (weekly_used = 15% > 14.2%!) => today_left MUST be 85 - 75.71 = 9.29% (> 0!).
+    snap.labels['OpenAI'] = {
+      label: 'OpenAI',
+      source: 'openai-wham-usage',
+      five_h_pct_left: null,
+      five_h_reset_at: null,
+      weekly_pct_left: 85,
+      weekly_reset_at: '2026-11-28T15:30:00Z',
+      plan_level: 'prolite',
       subscription_status: 'active',
       seen_at: NOW.toISOString(),
       polled_at: NOW.toISOString(),
@@ -573,20 +659,9 @@ describe('public quota RET-1008-A (ALIBABA card + day trio, readings only)', () 
     };
     const feed = await makeService(makeQuota(snap), makeRepos()).feed();
     const codex = feed.wallets_v2[0];
-    expect(codex.name).toBe('OPENAI');
-    expect(codex.display_name).toBe('CODEX (OpenAI Pro 100)');
-    expect(codex.color).toBe('teal');
-    expect(codex.published).toBe(true);
-    expect(codex.stale).toBe(false);
-    expect(codex.weekly_pct_left).toBe(90);
-    expect(codex.five_h_used_pct).toBe(0);
-    expect(codex.base_pct).toBe(10.5);
-    expect(codex.today_allocation).toBe(14.2);
-    expect(codex.today_used).toBe(10);
-    expect(codex.today_left).toBe(4.2);
-    expect(codex.reserve_unlockable).toBe(3.7);
-    expect(codex.reserve_locked).toBe(0);
-    expect(codex.left_today_pct).toBeCloseTo(29.58, 1);
+    expect(codex.today_left).toBeCloseTo(9.29, 1);
+    expect(codex.reserve_locked).toBe(4.29);
+    expect(codex.left_today_pct).toBeGreaterThan(0);
     expect(codex.state_code).toBe('running');
   });
 });

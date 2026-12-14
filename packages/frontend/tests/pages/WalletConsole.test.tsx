@@ -9,7 +9,18 @@ vi.mock('@solidjs/meta', () => ({
 const mockGetWalletConsoleAccess = vi.fn();
 const mockGetLoadBalancer = vi.fn();
 const mockGetDailyProgress = vi.fn();
+const mockGetPublicQuota = vi.fn();
 const mockAskCrew = vi.fn();
+
+vi.mock('../../src/services/api/public-quota', async () => {
+  const actual = await vi.importActual<typeof import('../../src/services/api/public-quota')>(
+    '../../src/services/api/public-quota',
+  );
+  return {
+    ...actual,
+    getPublicQuota: () => mockGetPublicQuota(),
+  };
+});
 
 vi.mock('../../src/services/api/wallet-console', async () => {
   const actual = await vi.importActual<typeof import('../../src/services/api/wallet-console')>(
@@ -234,10 +245,183 @@ const progressResponse = {
   unavailable_reason: null,
 };
 
+const publicQuotaFixture = {
+  wallets: {} as any,
+  wallets_v2: [
+    {
+      name: 'OPENAI',
+      display_name: 'CODEX (OpenAI Pro 100)',
+      plan_name: 'ChatGPT Pro 100 / Codex',
+      source: 'openai-wham-usage',
+      color: 'teal',
+      published: true,
+      used_today_pct: 10,
+      allowed_today_pct: 14.29,
+      base_pct: 10,
+      reserve_today_pct: 4.29,
+      rollover_pct: 0,
+      day_resets_at: '2026-12-14T21:43:25.000Z',
+      five_h_used_pct: null,
+      five_h_resets_at: null,
+      five_h_rule: 'openai-wham-usage',
+      weekly_used_pct: 10,
+      weekly_pct_left: 90,
+      weekly_resets_at: '2026-12-20T21:43:25.000Z',
+      pace: null,
+      parked: false,
+      stale: false,
+      polled_at: '2026-12-14T16:43:15.569Z',
+      limit_exposed: true,
+      counter: null,
+      note: null,
+      left_overall_pct: 90,
+      today_allocation: 14.29,
+      today_used: 10,
+      today_left: 4.29,
+      left_today_pct: 30.02,
+      allocation_unit: 'percent' as const,
+      reserve_locked: 0,
+      reserve_unlockable: 4.29,
+      state: 'running',
+      state_code: 'running' as const,
+      unlocks_at: '2026-12-14T21:43:25.000Z',
+      last_reading_at: '2026-12-14T16:43:15.569Z',
+      error: null,
+    },
+    {
+      name: 'MAIN',
+      display_name: 'MAIN (Z.AI Max)',
+      plan_name: 'GLM Coding Max',
+      source: 'zai-coding-plan',
+      color: 'red',
+      published: true,
+      used_today_pct: 4.5,
+      allowed_today_pct: 5.4,
+      base_pct: 10,
+      reserve_today_pct: 0,
+      rollover_pct: 0,
+      day_resets_at: '2026-12-15T08:45:40Z',
+      five_h_used_pct: 0,
+      five_h_resets_at: null,
+      five_h_rule: 'min',
+      weekly_used_pct: 81,
+      weekly_pct_left: 19,
+      weekly_resets_at: '2026-12-16T08:45:40Z',
+      pace: null,
+      parked: false,
+      stale: false,
+      polled_at: '2026-12-14T16:43:15.569Z',
+      limit_exposed: true,
+      counter: null,
+      note: null,
+      left_overall_pct: 19,
+      today_allocation: 5.4,
+      today_used: 4.5,
+      today_left: 0.9,
+      left_today_pct: 16.67,
+      allocation_unit: 'percent' as const,
+      reserve_locked: null,
+      reserve_unlockable: 0,
+      state: 'running',
+      state_code: 'running' as const,
+      unlocks_at: '2026-12-15T08:45:40Z',
+      last_reading_at: '2026-12-14T16:43:15.569Z',
+      error: null,
+    },
+    {
+      name: 'ALIBABA',
+      display_name: 'ALIBABA (Qwen Personal Pro)',
+      plan_name: 'Alibaba Model Studio (Qwen)',
+      source: 'alibaba-credits-file',
+      color: 'violet',
+      published: true,
+      used_today_pct: 6.12,
+      allowed_today_pct: 8.15,
+      base_pct: 2.5,
+      reserve_today_pct: 0,
+      rollover_pct: 5.65,
+      day_resets_at: '2026-12-15T14:00:00Z',
+      five_h_used_pct: null,
+      five_h_resets_at: null,
+      five_h_rule: 'none',
+      weekly_used_pct: 30.47,
+      weekly_pct_left: 69.53,
+      weekly_resets_at: '2027-01-04T16:00:00.000Z',
+      pace: null,
+      parked: false,
+      stale: false,
+      polled_at: '2026-12-14T16:44:15.000Z',
+      limit_exposed: true,
+      counter: null,
+      note: null,
+      left_overall_pct: 69.53,
+      today_allocation: 8.15,
+      today_used: 6.12,
+      today_left: 2.03,
+      left_today_pct: 24.91,
+      allocation_unit: 'percent' as const,
+      reserve_locked: 0.83,
+      reserve_unlockable: 0,
+      state: 'running',
+      state_code: 'running' as const,
+      unlocks_at: '2026-12-15T14:00:00Z',
+      last_reading_at: '2026-12-14T16:44:15.000Z',
+      error: null,
+    },
+    {
+      name: 'GEMINI',
+      display_name: 'GEMINI / Antigravity',
+      plan_name: 'Google AI / Antigravity',
+      source: 'google-ai-pro',
+      color: 'indigo',
+      published: true,
+      used_today_pct: 5.66,
+      allowed_today_pct: 10,
+      base_pct: 10,
+      reserve_today_pct: 0,
+      rollover_pct: 0,
+      day_resets_at: '2026-12-15T04:00:00.000Z',
+      five_h_used_pct: 41,
+      five_h_resets_at: null,
+      five_h_rule: 'estimated',
+      weekly_used_pct: 65.8,
+      weekly_pct_left: 34.2,
+      weekly_resets_at: '2026-12-21T04:00:00.000Z',
+      pace: null,
+      parked: false,
+      stale: false,
+      polled_at: '2026-12-14T16:35:25Z',
+      limit_exposed: true,
+      counter: { today: 396, five_h: 246, week: 4606 },
+      note: 'Est. from local Antigravity turns',
+      left_overall_pct: 34.2,
+      today_allocation: 10,
+      today_used: 5.66,
+      today_left: 4.34,
+      left_today_pct: 43.4,
+      allocation_unit: 'percent' as const,
+      reserve_locked: 4.29,
+      reserve_unlockable: 0,
+      state: 'running',
+      state_code: 'running' as const,
+      unlocks_at: '2026-12-15T04:00:00.000Z',
+      last_reading_at: '2026-12-14T16:35:25Z',
+      error: null,
+    },
+  ],
+  tick_at: '2026-12-14T16:40:34Z',
+  generated_at: '2026-12-14T16:44:18Z',
+  stale: false,
+  polled_at: '2026-12-14T16:44:15Z',
+  ration_available: true,
+  ration_unavailable_reason: null,
+};
+
 beforeEach(() => {
   mockGetWalletConsoleAccess.mockReset();
   mockGetLoadBalancer.mockReset();
   mockGetDailyProgress.mockReset();
+  mockGetPublicQuota.mockReset();
   mockAskCrew.mockReset();
   mockFetchWallets.mockReset();
   mockFetchWalletSettings.mockReset();
@@ -256,6 +440,7 @@ beforeEach(() => {
   mockGetWalletConsoleAccess.mockResolvedValue({ owner: true, available: true });
   mockGetLoadBalancer.mockResolvedValue(balancerResponse);
   mockGetDailyProgress.mockResolvedValue(progressResponse);
+  mockGetPublicQuota.mockResolvedValue(publicQuotaFixture);
   mockAskCrew.mockResolvedValue({ ok: true, card_ref: 'needs-you #1' });
 
   mockFetchWalletOverrides.mockResolvedValue({
@@ -752,63 +937,56 @@ describe('LoadBalancer', () => {
 });
 
 describe('DailyProgress', () => {
-  it('shows the rollover math visibly (used / still allowed / locked floor)', async () => {
+  it('renders Retena Quota App style active cards (CODEX, ALIBABA, GEMINI) and drops retired wallets + clutter', async () => {
     const { container } = render(() => <DailyProgress />);
     await waitFor(() =>
-      expect(container.querySelectorAll('.wc-progress-block').length).toBe(1),
+      expect(container.querySelectorAll('.dp-card').length).toBe(3),
     );
+    const names = Array.from(container.querySelectorAll('.dp-card')).map((el) =>
+      el.getAttribute('data-wallet'),
+    );
+    expect(names).toEqual(['OPENAI', 'ALIBABA', 'GEMINI']);
     const text = container.textContent ?? '';
-    expect(text).toContain('of the line still allowed');
-    expect(text).toContain('emergency floor');
-    expect(text).toContain('— locked');
-    expect(text).toContain('projection at reset');
-    expect(container.querySelector('.wc-stack-bar__mark')).not.toBeNull();
+    expect(text).toContain('CODEX (OpenAI Pro 100)');
+    expect(text).toContain('ALIBABA (Qwen Personal Pro)');
+    expect(text).toContain('GEMINI / Antigravity');
+    expect(text).not.toContain('MAIN (Z.AI Max)');
+    expect(text).not.toContain('Burn-meter gauge');
+    expect(text).not.toContain('Weekly burn vs plan');
+    expect(text).not.toContain('Ask the crew');
   });
 
-  it('renders the provider-own burn windows and the reset anchors', async () => {
+  it('shows day % hero numbers, reserve bands (unlocked & locked), and clean Today vs Week/Month resets', async () => {
     const { container } = render(() => <DailyProgress />);
-    await waitFor(() => expect(container.textContent).toContain('Provider-own burn'));
+    await waitFor(() => expect(container.querySelectorAll('.dp-card').length).toBe(3));
     const text = container.textContent ?? '';
-    expect(text).toContain('57.5%');
-    expect(text).toContain('28.8%');
-    expect(text).toContain('41.2%');
-    expect(text).toContain('1200 credits');
-    expect(text).toContain('11-22 07:13');
-    expect(text).toContain('Day anchor');
+    expect(text).toContain('30%');
+    expect(text).toContain('25%');
+    expect(text).toContain('of today left');
+    expect(text).toContain('Reserve +4.3% unlocked today');
+    expect(text).toContain('Reserve 0.8% locked · ask to unlock');
+    expect(text).toContain('Today resets');
+    expect(text).toContain('Week resets');
+    expect(text).toContain('Month resets');
+    expect(text).toContain('Week 90% left');
+    expect(text).toContain('Month 70% left');
+    expect(container.querySelector('.dp-bar__reserve--unlocked')).not.toBeNull();
+    expect(container.querySelector('.dp-bar__reserve--locked')).not.toBeNull();
   });
 
-  it('renders the burn pace vs allowance panel', async () => {
+  it('toggles between Left today and Left overall hero measures', async () => {
     const { container } = render(() => <DailyProgress />);
-    await waitFor(() => expect(container.textContent).toContain('Burn pace vs allowance'));
-    const text = container.textContent ?? '';
-    expect(text).toContain('1.36% of the weekly pool / h');
-    expect(text).toContain('24.6% of the weekly pool');
-    expect(text).toContain('15.0 h');
-    expect(text).toContain('4.29%');
-  });
-
-  it('renders the burn-meter gauge with an accessible label', async () => {
-    const { container } = render(() => <DailyProgress />);
-    await waitFor(() => expect(container.querySelector('.wc-gauge')).not.toBeNull());
-    const gauge = container.querySelector('.wc-gauge');
-    expect(gauge?.getAttribute('aria-label')).toMatch(/Burn meter/);
-    expect(container.textContent).toContain('never moves a lane by itself');
-  });
-
-  it('files a needs-you card from the ask-crew control', async () => {
-    const { container } = render(() => <DailyProgress />);
-    await waitFor(() => expect(container.querySelector('#wc-ask-input')).not.toBeNull());
-    const input = container.querySelector('#wc-ask-input') as HTMLInputElement;
-    fireEvent.input(input, { target: { value: 'hold MM at 7 lanes' } });
-    fireEvent.click(screen.getByRole('button', { name: 'File needs-you' }));
-    await waitFor(() => expect(mockAskCrew).toHaveBeenCalledWith('hold MM at 7 lanes'));
-    await waitFor(() => expect(container.textContent).toContain('Filed — the crew lane has it.'));
+    await waitFor(() => expect(container.querySelectorAll('.dp-card').length).toBe(3));
+    fireEvent.click(screen.getByRole('tab', { name: 'Left overall' }));
+    await waitFor(() => expect(container.textContent).toContain('of the month left'));
+    expect(container.textContent).toContain('90%');
+    expect(container.textContent).toContain('70%');
   });
 
   it('shows the owner-only gate to a non-owner', async () => {
     mockGetWalletConsoleAccess.mockResolvedValue({ owner: false, available: true });
     render(() => <DailyProgress />);
     await waitFor(() => expect(screen.getByText('Owner only')).toBeDefined());
-    expect(mockGetDailyProgress).not.toHaveBeenCalled();
+    expect(mockGetPublicQuota).not.toHaveBeenCalled();
   });
 });

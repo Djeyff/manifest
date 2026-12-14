@@ -85,6 +85,24 @@ export interface PublicQuotaWalletV2 {
   limit_exposed: boolean;
   counter: { today: number; five_h: number; week: number } | null;
   note: string | null;
+  display_name?: string;
+  color?: string | null;
+  published?: boolean;
+  left_overall_pct?: number | null;
+  left_overall?: number | null;
+  today_allocation?: number | null;
+  today_used?: number | null;
+  today_left?: number | null;
+  left_today?: number | null;
+  left_today_pct?: number | null;
+  allocation_unit?: 'percent' | 'credits';
+  reserve_locked?: number | null;
+  reserve_unlockable?: number | null;
+  state?: string;
+  state_code?: 'running' | 'parked' | 'halted' | 'no_data' | 'error';
+  unlocks_at?: string | null;
+  last_reading_at?: string | null;
+  error?: string | null;
 }
 
 export interface PublicQuotaFeed {

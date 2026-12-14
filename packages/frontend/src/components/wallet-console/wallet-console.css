@@ -1319,3 +1319,273 @@
   gap: var(--gap-xs);
   margin-top: auto;
 }
+
+/* ── Daily Progress — Retena Quota App style cards (/wallets/progress) ──── */
+.dp-cards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-md);
+  max-width: 780px;
+}
+
+.dp-card {
+  --dp-identity: #64748b;
+  display: flex;
+  align-items: stretch;
+  gap: 14px;
+  padding: 16px 18px;
+  border-radius: 16px;
+  background: hsl(var(--card));
+  border: 1px solid hsl(var(--border));
+  box-shadow: var(--card-shadow);
+}
+
+.dp-card--openai {
+  --dp-identity: #0d9488;
+}
+
+.dp-card--alibaba {
+  --dp-identity: #7c3aed;
+}
+
+.dp-card--gemini {
+  --dp-identity: #4f46e5;
+}
+
+.dp-card--idle {
+  --dp-identity: #64748b;
+}
+
+.dp-card__stripe {
+  width: 4px;
+  flex: 0 0 4px;
+  border-radius: 4px;
+  background: var(--dp-identity);
+}
+
+.dp-card__body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.dp-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dp-card__title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.dp-card__title {
+  margin: 0;
+  font-size: 1.0625rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: hsl(var(--foreground));
+}
+
+.dp-card__chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.dp-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 8px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.dp-chip--plan {
+  color: hsl(var(--muted-foreground));
+  background: hsl(var(--muted));
+  font-weight: 600;
+}
+
+.dp-chip--day {
+  color: hsl(var(--foreground));
+  background: hsl(var(--muted));
+  border: 1px solid hsl(var(--border));
+  font-variant-numeric: tabular-nums;
+}
+
+.dp-chip--ok {
+  color: #10b981;
+  background: rgba(16, 185, 129, 0.14);
+}
+
+.dp-chip--warn {
+  color: #f59e0b;
+  background: rgba(245, 158, 11, 0.15);
+}
+
+.dp-chip--err {
+  color: #ef4444;
+  background: rgba(239, 68, 68, 0.14);
+}
+
+.dp-chip--muted {
+  color: hsl(var(--muted-foreground));
+  background: hsl(var(--muted));
+}
+
+/* Bars: fixed 0..100 scale, left->right fill = WHAT IS LEFT */
+.dp-bar {
+  position: relative;
+  width: 100%;
+  border-radius: 999px;
+  background: hsl(var(--muted));
+  overflow: hidden;
+}
+
+.dp-bar--hero {
+  height: 12px;
+  margin-top: 12px;
+}
+
+.dp-bar--strip {
+  height: 6px;
+  margin-top: 12px;
+}
+
+.dp-bar__fill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  background: var(--dp-identity);
+  transition: width 250ms ease-out;
+}
+
+.dp-bar__reserve {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 1.5px solid hsl(var(--card));
+  transition:
+    left 250ms ease-out,
+    width 250ms ease-out;
+}
+
+.dp-bar__reserve--unlocked {
+  background: #34d399;
+}
+
+.dp-bar__reserve--locked {
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(245, 158, 11, 0.72),
+    rgba(245, 158, 11, 0.72) 4px,
+    rgba(217, 119, 6, 0.92) 4px,
+    rgba(217, 119, 6, 0.92) 7px
+  );
+}
+
+.dp-hero-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.dp-hero-num {
+  font-size: 1.875rem;
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+.dp-hero-num--ok {
+  color: #10b981;
+}
+
+.dp-hero-num--warn {
+  color: #f59e0b;
+}
+
+.dp-hero-num--err {
+  color: #ef4444;
+}
+
+.dp-hero-num--muted {
+  color: hsl(var(--muted-foreground));
+}
+
+.dp-hero-words {
+  font-size: 0.9375rem;
+  color: hsl(var(--muted-foreground));
+}
+
+.dp-unit-line {
+  margin-top: 3px;
+  font-size: 0.8125rem;
+  color: hsl(var(--muted-foreground));
+  font-variant-numeric: tabular-nums;
+}
+
+.dp-strip-caption {
+  margin-top: 4px;
+  font-size: 0.75rem;
+  color: hsl(var(--muted-foreground));
+  font-variant-numeric: tabular-nums;
+}
+
+.dp-reserve-line {
+  margin-top: 8px;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.dp-reserve-line--locked {
+  color: #f59e0b;
+}
+
+.dp-reserve-line--unlocked {
+  color: #10b981;
+}
+
+.dp-resets {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid hsl(var(--border));
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.dp-reset-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 0.75rem;
+}
+
+.dp-reset-row__label {
+  color: hsl(var(--muted-foreground));
+}
+
+.dp-reset-row__value {
+  color: hsl(var(--foreground));
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}

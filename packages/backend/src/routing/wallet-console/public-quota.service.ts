@@ -247,10 +247,17 @@ interface PublicWalletEntry {
   accountNames: string[];
 }
 
+interface OpenAiDayAnchor {
+  reset_at: string;
+  day_number: number;
+  day_start_left_pct: number;
+}
+
 /** Persisted last-known row (what the feed serves when a wallet drops out). */
 interface LastKnownFile {
   saved_at: string;
   wallets: Partial<Record<PublicWalletName, { row: PublicQuotaWallet; at: string }>>;
+  openai_day_anchor?: OpenAiDayAnchor | null;
 }
 
 /**
@@ -365,6 +372,7 @@ export class PublicQuotaService {
   private readonly logger = new Logger(PublicQuotaService.name);
   /** Last-known rows: in-memory cache mirrored to disk (survives restarts). */
   private lastKnown = new Map<PublicWalletName, { row: PublicQuotaWallet; at: string }>();
+  private openaiDayAnchor: OpenAiDayAnchor | null = null;
   private lastKnownLoaded = false;
   /** Serialise disk writes so concurrent requests cannot interleave. */
   private writeChain: Promise<void> = Promise.resolve();
@@ -407,19 +415,20 @@ export class PublicQuotaService {
         : this.absentRow(name, listed.length > 0);
     }
 
-    // Roll fresh rows into the last-known cache (parked wallets keep serving).
-    this.updateLastKnown(wallets);
-
     // RET-1008-A: the ONE credits meter, read once per feed for the ALIBABA
     // card (same file the zai-quota mirror serves — never a second meter).
     const alibaba = readAlibabaCreditsReading(nowMs);
+    const walletsV2 = this.buildCards(wallets, ration, nowMs, alibaba, snapshot);
+
+    // Roll fresh rows + OpenAI day-start anchor into the last-known cache.
+    this.updateLastKnown(wallets);
 
     return {
       wallets,
       // RET-811-A: the wallet cards (OPENAI, MAIN, ALIBABA, MM, BACKUP, GEMINI).
       // Built from the SAME rows the v1 map serves (one source of truth)
       // plus OpenAI wham/usage, the Gemini counter, and the Alibaba credits meter.
-      wallets_v2: this.buildCards(wallets, ration, nowMs, alibaba, snapshot),
+      wallets_v2: walletsV2,
       // The governor publishes its tick under several key names; `ration.tick_at`
       // already walks the fallback chain (enforce_tick → updated_at →
       // generated_at → last_status.at) so the feed is never null while a
@@ -763,31 +772,94 @@ export class PublicQuotaService {
     const fiveHLeft = !stale && openaiEntry ? openaiEntry.five_h_pct_left : null;
     const fiveHUsed = fiveHLeft === null ? null : round(100 - fiveHLeft, 2);
 
-    // Daily Pro 100 pacer & reserve math (prefer governor decision when published;
-    // otherwise use the live Pro 100 pacer policy: 10.5% base + 3.7% reserve = 14.2% max).
-    const envBase = Number(process.env.OPENAI_DAILY_BASE_PCT ?? '10.5');
-    const envHardStop = Number(
-      process.env.ADM_OPENAI_PCT_HARD_STOP ?? process.env.OPENAI_DAILY_HARD_STOP_PCT ?? '14.2',
-    );
-    const basePct = Number.isFinite(envBase) && envBase > 0 ? envBase : 10.5;
-    const hardStopPct = Number.isFinite(envHardStop) && envHardStop > 0 ? envHardStop : 14.2;
-    const reserveSpan = round(Math.max(0, hardStopPct - basePct), 2);
-    const reserveUnlocked = hardStopPct > basePct;
+    // Daily Pro 100 chained owner-v4.2 math (7-day weekly pool = 14.2857%/day =
+    // 10.0% base + 4.29% reserve; unused base & reserve chain forward day-over-day;
+    // Day 7 is drain day with 0% locked reserve).
+    const WEEKLY_DAYS = 7;
+    const DAILY_SLICE_PCT = 100 / WEEKLY_DAYS; // 14.285714...%
+    const envBase = Number(process.env.OPENAI_DAILY_BASE_PCT ?? '10.0');
+    const dailyBasePct =
+      Number.isFinite(envBase) && envBase > 0 && envBase <= DAILY_SLICE_PCT ? envBase : 10.0;
+    const resetMs = openaiEntry?.weekly_reset_at ? Date.parse(openaiEntry.weekly_reset_at) : NaN;
+    const futureDays =
+      Number.isFinite(resetMs) && resetMs > nowMs
+        ? Math.min(WEEKLY_DAYS - 1, Math.max(0, Math.floor((resetMs - nowMs) / 86_400_000)))
+        : 6;
+    const dayNumber = WEEKLY_DAYS - futureDays; // 1..7
+    const dailyReservePct =
+      futureDays === 0 ? 0 : round(Math.max(0, DAILY_SLICE_PCT - dailyBasePct), 2); // 4.29% on days 1..6, 0% on day 7
 
     const govAllowed = decision ? decNum(decision.v42_spendable_today_pct) : null;
     const govUsed = decision ? decNum(decision.spent_today_pct) : null;
     const govReserveUnlocked = decision ? decNum(decision.reserve_unlocked_pct) : null;
     const govReserveLocked = decision ? decNum(decision.reserve_locked_total_pct) : null;
 
-    const todayAllocation = stale ? null : (govAllowed ?? hardStopPct);
-    // When governor hasn't published a per-day delta yet, compute remaining weekly budget
-    // against today's cap (Day 1 spend = weeklyUsed, capped cleanly at 0..100).
-    const todayUsed = stale
+    // Reserve stays LOCKED by default unless explicitly unlocked for today via
+    // governor decision, OPENAI_RESERVE_UNLOCKED_UNTIL (> nowMs),
+    // OPENAI_RESERVE_UNLOCKED=1, or an explicit ADM_OPENAI_PCT_HARD_STOP env override.
+    const unlockUntilRaw = process.env.OPENAI_RESERVE_UNLOCKED_UNTIL;
+    const unlockUntilMs = unlockUntilRaw ? Date.parse(unlockUntilRaw) : NaN;
+    const envHardStopRaw =
+      process.env.ADM_OPENAI_PCT_HARD_STOP ?? process.env.OPENAI_DAILY_HARD_STOP_PCT;
+    const envHardStop = envHardStopRaw ? Number(envHardStopRaw) : NaN;
+    const reserveUnlocked =
+      (govReserveUnlocked !== null && govReserveUnlocked > 0) ||
+      (Number.isFinite(unlockUntilMs) && nowMs < unlockUntilMs) ||
+      process.env.OPENAI_RESERVE_UNLOCKED === '1' ||
+      (Number.isFinite(envHardStop) && envHardStop > dailyBasePct + 0.5);
+
+    const floorWithReserve = futureDays * DAILY_SLICE_PCT;
+    const availReserve =
+      !stale && weeklyLeft !== null
+        ? round(Math.min(dailyReservePct, Math.max(0, weeklyLeft - floorWithReserve)), 2)
+        : null;
+    const reserveUnlockable = stale
       ? null
-      : (govUsed ??
-        (weeklyUsed !== null
-          ? round(Math.min(weeklyUsed, todayAllocation ?? weeklyUsed), 2)
-          : null));
+      : (govReserveUnlocked ?? (reserveUnlocked ? (availReserve ?? 0) : 0));
+    const reserveLocked = stale
+      ? null
+      : (govReserveLocked ?? (reserveUnlocked ? 0 : (availReserve ?? 0)));
+    const effectiveFloor = floorWithReserve + (reserveLocked ?? 0);
+
+    // Track day-start weekly_pct_left across Day 1..7 so Day 2+ rollover is exact
+    // instead of mistakenly comparing cumulative weekly spend to a single-day cap.
+    let dayStartLeftPct: number | null = null;
+    if (!stale && weeklyLeft !== null) {
+      const resetKey = openaiEntry?.weekly_reset_at ?? 'unknown';
+      if (dayNumber === 1) {
+        dayStartLeftPct = 100.0;
+        this.openaiDayAnchor = { reset_at: resetKey, day_number: 1, day_start_left_pct: 100.0 };
+      } else if (
+        this.openaiDayAnchor &&
+        this.openaiDayAnchor.reset_at === resetKey &&
+        this.openaiDayAnchor.day_number === dayNumber
+      ) {
+        dayStartLeftPct = Math.max(weeklyLeft, this.openaiDayAnchor.day_start_left_pct);
+      } else {
+        // First observation on Day 2..7 after restart: anchor at current weeklyLeft
+        // (today_left = weeklyLeft - effectiveFloor is STILL exact regardless!).
+        dayStartLeftPct = weeklyLeft;
+        this.openaiDayAnchor = {
+          reset_at: resetKey,
+          day_number: dayNumber,
+          day_start_left_pct: weeklyLeft,
+        };
+      }
+    }
+
+    const derivedTodayLeft =
+      !stale && weeklyLeft !== null ? round(Math.max(0, weeklyLeft - effectiveFloor), 2) : null;
+    const derivedTodayAllocation =
+      !stale && dayStartLeftPct !== null && derivedTodayLeft !== null
+        ? round(Math.max(derivedTodayLeft, Math.max(0, dayStartLeftPct - effectiveFloor)), 2)
+        : null;
+    const derivedTodayUsed =
+      derivedTodayAllocation !== null && derivedTodayLeft !== null
+        ? round(Math.max(0, derivedTodayAllocation - derivedTodayLeft), 2)
+        : null;
+
+    const todayAllocation = stale ? null : (govAllowed ?? derivedTodayAllocation);
+    const todayUsed = stale ? null : (govUsed ?? derivedTodayUsed);
     const todayLeft =
       todayAllocation !== null && todayUsed !== null
         ? round(Math.max(0, todayAllocation - todayUsed), 2)
@@ -795,12 +867,13 @@ export class PublicQuotaService {
     const leftTodayPct =
       todayAllocation !== null && todayAllocation > 0 && todayLeft !== null
         ? round((todayLeft / todayAllocation) * 100, 2)
-        : null;
-
-    const reserveUnlockable = stale
-      ? null
-      : (govReserveUnlocked ?? (reserveUnlocked ? reserveSpan : 0));
-    const reserveLocked = stale ? null : (govReserveLocked ?? (reserveUnlocked ? 0 : reserveSpan));
+        : todayAllocation === 0
+          ? 0
+          : null;
+    const rolloverPct =
+      todayAllocation !== null
+        ? round(Math.max(0, todayAllocation - dailyBasePct - (reserveUnlockable ?? 0)), 2)
+        : 0;
 
     const halt =
       decision?.halt === true ||
@@ -825,9 +898,9 @@ export class PublicQuotaService {
       source: OPENAI_QUOTA_SOURCE,
       used_today_pct: todayUsed,
       allowed_today_pct: todayAllocation,
-      base_pct: stale ? null : basePct,
+      base_pct: stale ? null : dailyBasePct,
       reserve_today_pct: reserveUnlockable,
-      rollover_pct: 0,
+      rollover_pct: stale ? null : rolloverPct,
       day_resets_at: dayResetsAt,
       five_h_used_pct: fiveHUsed,
       five_h_resets_at: openaiEntry?.five_h_reset_at ?? null,
@@ -878,12 +951,18 @@ export class PublicQuotaService {
       );
       const weeklyUsedPct = round(Math.min(100, (counter.week / weeklyTarget) * 100), 2);
       const weeklyLeftPct = round(Math.max(0, 100 - weeklyUsedPct), 2);
-      const todayAllocationPct = round((dailyTarget / weeklyTarget) * 100, 2); // e.g. 14.29%
-      const basePct = round(todayAllocationPct * 0.75, 2); // e.g. 10.72%
-      const reservePct = round(Math.max(0, todayAllocationPct - basePct), 2); // e.g. 3.57%
-      const todayUsedPct = round(Math.min(basePct, (counter.today / weeklyTarget) * 100), 2);
+      const dailySlicePct = round((dailyTarget / weeklyTarget) * 100, 2); // 14.29%
+      // Align with owner-v4.2 70/30 weekly split: 10.0% base + 4.29% locked reserve = 14.29%/day.
+      const basePct = round(Math.min(dailySlicePct, 10.0), 2);
+      const dailyReservePct = round(Math.max(0, dailySlicePct - basePct), 2); // 4.29%
+      // Never clamp todayUsedPct at basePct — overspend must be visible honestly.
+      const todayUsedPct = round((counter.today / weeklyTarget) * 100, 2);
       const todayLeftPctPts = round(Math.max(0, basePct - todayUsedPct), 2);
       const leftTodayPct = basePct > 0 ? round((todayLeftPctPts / basePct) * 100, 2) : 0;
+      const availReservePct = round(
+        Math.min(dailyReservePct, Math.max(0, dailySlicePct - todayUsedPct)),
+        2,
+      );
       // Antigravity/Gemini counter resets at owner midnight (America/Santo_Domingo = 04:00Z)
       const dayResetsAt = nextUtcClockIso(nowMs, 4, 0);
       // Next Monday 04:00Z (12:00 AM SDQ) for weekly rolling window anchor
@@ -918,7 +997,7 @@ export class PublicQuotaService {
         polled_at: counter.last_run_at,
         limit_exposed: true,
         counter: { today: counter.today, five_h: counter.five_h, week: counter.week },
-        note: `Est. budget from live Antigravity turns (${counter.today}/${dailyTarget} today · ${counter.week}/${weeklyTarget} wk)`,
+        note: `Est. from local Antigravity turns (${counter.today}/${dailyTarget} today · ${counter.week}/${weeklyTarget} rolling 7d)`,
         display_name: 'GEMINI / Antigravity',
         color: 'indigo',
         published: true,
@@ -930,7 +1009,7 @@ export class PublicQuotaService {
         left_today: todayLeftPctPts,
         left_today_pct: leftTodayPct,
         allocation_unit: 'percent',
-        reserve_locked: reservePct,
+        reserve_locked: availReservePct,
         reserve_unlockable: 0,
         state: 'running',
         state_code: 'running',
@@ -1033,26 +1112,53 @@ export class PublicQuotaService {
     let todayAllocation = fresh ? governorDayCap : null;
     let todayUsed = fresh && state ? state.used_today : null;
     let basePct: number | null = null;
+    let rolloverPct: number | null = null;
     let reserveUnlockable = decision ? decNum(decision.reserve_unlocked_pct) : null;
     let reserveLocked = decision ? decNum(decision.reserve_locked_total_pct) : null;
 
     if (fresh && state && todayAllocation === null && leftOverall !== null) {
       allocationUnit = 'percent';
+      // 30-day monthly chained allowance (exact Owner-v4.2 model):
+      //   daily_slice = 100% / 30 = 3.3333%/day (2.50% base + 0.83% daily reserve).
+      //   future_days = floor((reset_at - now) / 24h) full days remaining after today.
+      //   day_number  = 30 - future_days (e.g. 20d 23h left => future_days = 20 => Day 10).
+      //   floor_with_reserve = future_days * 3.3333% (e.g. Day 10 => 66.67% floor, 33.33% max spend).
+      //   floor_base = floor_with_reserve + today_reserve (0.83% locked on Days 1..29; 0% on Day 30).
+      //   day_start_left = left_overall + used_today_pct (unused prior days chain forward!).
+      const MONTH_DAYS = 30;
+      const DAILY_SLICE_PCT = 100 / MONTH_DAYS; // 3.333333...%
+      const DAILY_BASE_PCT = round(DAILY_SLICE_PCT * 0.75, 2); // 2.50%
       const resetMs = state.reset_at ? Date.parse(state.reset_at) : NaN;
-      const daysLeft =
+      const futureDays =
         Number.isFinite(resetMs) && resetMs > nowMs
-          ? Math.max(1, Math.ceil((resetMs - nowMs) / 86_400_000))
+          ? Math.min(MONTH_DAYS - 1, Math.max(0, Math.floor((resetMs - nowMs) / 86_400_000)))
           : 20;
-      const dailySharePct = round(leftOverall / daysLeft, 2);
-      basePct = round(dailySharePct * 0.75, 2);
-      const reservePct = round(Math.max(0, dailySharePct - basePct), 2);
-      todayAllocation = basePct;
-      todayUsed =
+      const dailyReservePct =
+        futureDays === 0 ? 0 : round(Math.max(0, DAILY_SLICE_PCT - DAILY_BASE_PCT), 2); // 0.83% on days 1..29, 0% on day 30
+      const usedTodayPct =
         state.used_today !== null && state.credits_total !== null && state.credits_total > 0
           ? round((state.used_today / state.credits_total) * 100, 2)
           : 0;
-      if (reserveLocked === null) reserveLocked = reservePct;
-      if (reserveUnlockable === null) reserveUnlockable = 0;
+      const dayStartLeftPct = Math.min(100, leftOverall + usedTodayPct);
+      const floorWithReserve = futureDays * DAILY_SLICE_PCT;
+      const availReserve = round(
+        Math.min(dailyReservePct, Math.max(0, leftOverall - floorWithReserve)),
+        2,
+      );
+      const isReserveUnlocked =
+        (reserveUnlockable !== null && reserveUnlockable > 0) ||
+        process.env.ALIBABA_RESERVE_UNLOCKED === '1';
+      if (reserveUnlockable === null) reserveUnlockable = isReserveUnlocked ? availReserve : 0;
+      if (reserveLocked === null) reserveLocked = isReserveUnlocked ? 0 : availReserve;
+      const effectiveFloor = floorWithReserve + (reserveLocked ?? 0);
+
+      basePct = DAILY_BASE_PCT;
+      todayAllocation = round(Math.max(0, dayStartLeftPct - effectiveFloor), 2);
+      todayUsed = usedTodayPct;
+      rolloverPct = round(
+        Math.max(0, todayAllocation - DAILY_BASE_PCT - (reserveUnlockable ?? 0)),
+        2,
+      );
     }
 
     const todayLeft =
@@ -1062,7 +1168,9 @@ export class PublicQuotaService {
     const leftTodayPct =
       todayAllocation !== null && todayAllocation > 0 && todayLeft !== null
         ? round((todayLeft / todayAllocation) * 100, 2)
-        : null;
+        : todayAllocation === 0 && todayUsed !== null
+          ? 0
+          : null;
     const errorCode =
       reading.file_error ?? (fresh ? (state?.error ?? null) : (state?.error ?? 'stale_reading'));
     const stateCode: PublicQuotaWalletV2['state_code'] = !fresh
@@ -1083,7 +1191,7 @@ export class PublicQuotaService {
       allowed_today_pct: allocationUnit === 'percent' ? todayAllocation : null,
       base_pct: basePct,
       reserve_today_pct: reserveUnlockable,
-      rollover_pct: null,
+      rollover_pct: rolloverPct,
       day_resets_at: unlocksAt,
       five_h_used_pct: null,
       five_h_resets_at: null,
@@ -1426,6 +1534,7 @@ export class PublicQuotaService {
       wallets: Object.fromEntries(
         [...this.lastKnown.entries()].map(([name, entry]) => [name, entry]),
       ) as LastKnownFile['wallets'],
+      openai_day_anchor: this.openaiDayAnchor,
     };
     const path = publicQuotaFilePath();
     this.writeChain = this.writeChain
@@ -1457,6 +1566,14 @@ export class PublicQuotaService {
         if (!entry?.row) continue;
         if (!(PUBLIC_WALLET_NAMES as readonly string[]).includes(name)) continue;
         this.lastKnown.set(name as PublicWalletName, { row: entry.row, at: entry.at });
+      }
+      if (
+        parsed.openai_day_anchor &&
+        typeof parsed.openai_day_anchor.reset_at === 'string' &&
+        typeof parsed.openai_day_anchor.day_number === 'number' &&
+        typeof parsed.openai_day_anchor.day_start_left_pct === 'number'
+      ) {
+        this.openaiDayAnchor = parsed.openai_day_anchor;
       }
     } catch (error) {
       this.logger.warn(`public-quota: last-known file unreadable, ignoring: ${error}`);
