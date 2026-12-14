@@ -18,15 +18,12 @@ export const WALLET_OVERRIDE_SWITCHES = [
   'exempt_curfew',
   'exempt_daily_quota',
   'ignore_5h_pace',
+  'release_reserve',
 ] as const;
 
 export type WalletOverrideSwitchKey = (typeof WALLET_OVERRIDE_SWITCHES)[number];
 
-export const WALLET_OVERRIDE_EXPIRY_MODES = [
-  'manual',
-  'next_curfew',
-  'until_timestamp',
-] as const;
+export const WALLET_OVERRIDE_EXPIRY_MODES = ['manual', 'next_curfew', 'until_timestamp'] as const;
 
 export type WalletOverrideExpiryMode = (typeof WALLET_OVERRIDE_EXPIRY_MODES)[number];
 

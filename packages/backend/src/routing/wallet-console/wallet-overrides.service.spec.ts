@@ -2,10 +2,7 @@ import { BadRequestException, ForbiddenException, NotFoundException } from '@nes
 import { Wallet } from '../../entities/wallet.entity';
 import { DecisionLedgerService } from './decision-ledger.service';
 import { WalletConsoleService } from './wallet-console.service';
-import {
-  WalletOverridesService,
-  computeNextCurfewIso,
-} from './wallet-overrides.service';
+import { WalletOverridesService, computeNextCurfewIso } from './wallet-overrides.service';
 
 interface RepoHarness<T> {
   rows: T[];
@@ -63,6 +60,7 @@ function buildHarness(opts?: { ownerAllows?: boolean }) {
         throw new ForbiddenException('Only the tenant owner may access the wallet console');
       }
     }),
+    releaseWallet: jest.fn(async () => ({ changed: true })),
   } as unknown as WalletConsoleService;
 
   let rulingSeq = 0;
@@ -117,7 +115,7 @@ describe('WalletOverridesService (RET-1069)', () => {
     );
   });
 
-  it('lists all 3 switches per wallet defaulted OFF and active_count=0 initially', async () => {
+  it('lists all 4 switches per wallet defaulted OFF and active_count=0 initially', async () => {
     const { service } = buildHarness();
     const res = await service.listOverrides('t-1', 'owner-1', new Date('2026-12-11T03:00:00.000Z'));
     expect(res.active_count).toBe(0);
@@ -127,8 +125,37 @@ describe('WalletOverridesService (RET-1069)', () => {
       'exempt_curfew',
       'exempt_daily_quota',
       'ignore_5h_pace',
+      'release_reserve',
     ]);
     expect(res.wallets[0].switches.exempt_curfew.enabled).toBe(false);
+    expect(res.wallets[0].switches.release_reserve.enabled).toBe(false);
+  });
+
+  it('enabling release_reserve also unparks governed keys via console.releaseWallet', async () => {
+    const { service, consoleSvc } = buildHarness();
+    const now = new Date('2026-12-14T17:00:00.000Z');
+    const res = await service.setOverride(
+      't-1',
+      'owner-1',
+      'w-main',
+      'release_reserve',
+      {
+        enabled: true,
+        expiry_mode: 'until_timestamp',
+        expires_at: '2026-12-15T14:00:00.000Z',
+        reason: 'Owner manual reserve release',
+      },
+      now,
+    );
+    expect(res.changed).toBe(true);
+    expect(res.override.switch_key).toBe('release_reserve');
+    expect(res.override.enabled).toBe(true);
+    expect(consoleSvc.releaseWallet as jest.Mock).toHaveBeenCalledWith(
+      't-1',
+      'owner-1',
+      'w-main',
+      expect.objectContaining({ note: expect.stringContaining('release_reserve') }),
+    );
   });
 
   it('sets an override with next_curfew expiry, writes audit + ruling, and returns undo_token', async () => {
@@ -153,7 +180,7 @@ describe('WalletOverridesService (RET-1069)', () => {
     expect(res.undo_token).toBe(res.audit_id);
     expect(res.ruling?.id).toBe('D-2026-12-11-01');
     expect(auditRepo.rows).toHaveLength(1);
-    expect((ledger.mint as jest.Mock)).toHaveBeenCalledTimes(1);
+    expect(ledger.mint as jest.Mock).toHaveBeenCalledTimes(1);
 
     // Identical write is a no-op (no duplicate audit or ruling).
     const noop = await service.setOverride(
@@ -277,7 +304,14 @@ describe('WalletOverridesService (RET-1069)', () => {
     ).rejects.toThrow(BadRequestException);
 
     await expect(
-      service.setOverride('t-1', 'owner-1', 'missing-wallet', 'exempt_curfew', { enabled: true }, now),
+      service.setOverride(
+        't-1',
+        'owner-1',
+        'missing-wallet',
+        'exempt_curfew',
+        { enabled: true },
+        now,
+      ),
     ).rejects.toThrow(NotFoundException);
 
     await expect(

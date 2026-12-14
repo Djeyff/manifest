@@ -111,15 +111,13 @@ export function computeNextCurfewIso(now: Date = new Date()): string {
 
 export function isValidSwitchKey(value: unknown): value is WalletOverrideSwitchKey {
   return (
-    typeof value === 'string' &&
-    (WALLET_OVERRIDE_SWITCHES as readonly string[]).includes(value)
+    typeof value === 'string' && (WALLET_OVERRIDE_SWITCHES as readonly string[]).includes(value)
   );
 }
 
 export function isValidExpiryMode(value: unknown): value is WalletOverrideExpiryMode {
   return (
-    typeof value === 'string' &&
-    (WALLET_OVERRIDE_EXPIRY_MODES as readonly string[]).includes(value)
+    typeof value === 'string' && (WALLET_OVERRIDE_EXPIRY_MODES as readonly string[]).includes(value)
   );
 }
 
@@ -323,9 +321,7 @@ export class WalletOverridesService {
       }
       reason = input.reason.trim();
       if (reason.length > OVERRIDE_REASON_MAX) {
-        throw new BadRequestException(
-          `reason must be at most ${OVERRIDE_REASON_MAX} characters.`,
-        );
+        throw new BadRequestException(`reason must be at most ${OVERRIDE_REASON_MAX} characters.`);
       }
     }
 
@@ -369,7 +365,11 @@ export class WalletOverridesService {
         expiresAt = new Date(parsedMs).toISOString();
       } else {
         // manual
-        if (input.expires_at !== undefined && input.expires_at !== null && input.expires_at !== '') {
+        if (
+          input.expires_at !== undefined &&
+          input.expires_at !== null &&
+          input.expires_at !== ''
+        ) {
           throw new BadRequestException(
             'expires_at must be null when expiry_mode is manual (use until_timestamp for custom expiry).',
           );
@@ -384,9 +384,7 @@ export class WalletOverridesService {
     const prevRaw = snapshotOf(existing);
     // Treat an already-expired stored row as effectively OFF for before-snapshot & diffing.
     const prevExpired =
-      prevRaw.enabled &&
-      prevRaw.expires_at !== null &&
-      Date.parse(prevRaw.expires_at) <= nowMs;
+      prevRaw.enabled && prevRaw.expires_at !== null && Date.parse(prevRaw.expires_at) <= nowMs;
     const previous: WalletOverrideSnapshot = prevExpired
       ? { enabled: false, expiry_mode: 'manual', expires_at: null, reason: '' }
       : prevRaw;
@@ -454,6 +452,23 @@ export class WalletOverridesService {
       created_at: nowIso,
     });
     await this.auditRepo.save(audit);
+
+    // When owner enables `release_reserve` or `exempt_daily_quota`, immediately
+    // release any governor-parked provider keys for this wallet (best-effort so
+    // a parked wallet resumes right away instead of waiting for a day flip).
+    if (
+      enabled &&
+      (switchKey === 'release_reserve' || switchKey === 'exempt_daily_quota') &&
+      typeof this.console.releaseWallet === 'function'
+    ) {
+      try {
+        await this.console.releaseWallet(tenantId, userId, wallet.id, {
+          note: `${switchKey} enabled via cockpit`,
+        });
+      } catch {
+        // Non-fatal: wallet may not have governed keys or may already be active.
+      }
+    }
 
     return {
       override: toView(wallet.id, wallet.name, switchKey, row, nowMs, auditId),
@@ -524,9 +539,7 @@ export class WalletOverridesService {
       expiry_mode: Boolean(beforeObj.enabled) ? restoredMode : 'manual',
       expires_at: Boolean(beforeObj.enabled) ? normalizeIso(beforeObj.expires_at) : null,
       reason:
-        Boolean(beforeObj.enabled) && typeof beforeObj.reason === 'string'
-          ? beforeObj.reason
-          : '',
+        Boolean(beforeObj.enabled) && typeof beforeObj.reason === 'string' ? beforeObj.reason : '',
     };
 
     const currentBeforeUndo = snapshotOf(existing);

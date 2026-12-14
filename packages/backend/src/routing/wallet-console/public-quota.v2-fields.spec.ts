@@ -102,6 +102,7 @@ function writeGovernorFile(overrides?: {
   zaiMaxDecision?: Record<string, unknown>;
   minimaxDecision?: Record<string, unknown>;
   alibabaDecision?: Record<string, unknown>;
+  openaiDecision?: Record<string, unknown>;
   noAlibaba?: boolean;
 }): string {
   const dayEpoch = NOW_EPOCH - 4 * 3600; // the ration day started 4h ago
@@ -188,6 +189,20 @@ function writeGovernorFile(overrides?: {
         own_day_flip_at: '2026-11-24T14:00:00Z',
         spent_today_credits: 708.61,
         ...(overrides?.alibabaDecision ?? {}),
+      },
+    };
+  }
+  if (overrides?.openaiDecision) {
+    accounts.openai = {
+      acct_keys: ['OpenAI'],
+      spent_week_pct: null,
+      spent_today_pct: null,
+      decision: {
+        account: 'openai',
+        allow: true,
+        halt: false,
+        ration_model: 'owner-v4.2-openai',
+        ...overrides.openaiDecision,
       },
     };
   }
@@ -662,6 +677,89 @@ describe('public quota RET-1008-A (ALIBABA card + day trio, readings only)', () 
     expect(codex.today_left).toBeCloseTo(9.29, 1);
     expect(codex.reserve_locked).toBe(4.29);
     expect(codex.left_today_pct).toBeGreaterThan(0);
+    expect(codex.state_code).toBe('running');
+  });
+
+  it('mirrors governor verbatim for ALIBABA & OPENAI and surfaces parked key state from tenant_providers', async () => {
+    process.env.MANIFEST_ALIBABA_CREDITS_FILE = writeMeterFile({
+      stale: false,
+      error: null,
+      read_at: '2026-11-23T10:29:00.000Z',
+      reset_at: '2026-12-14T09:30:00.000Z',
+      credits_total: 200000,
+      credits_left: 134787,
+      pct_left: 67.39,
+      used_today: 16504,
+    });
+    process.env.MANIFEST_RET670_RATION_FILE = writeGovernorFile({
+      alibabaDecision: {
+        allow: true,
+        v42_spendable_today_pct: 8.98,
+        spent_today_pct_pool: 8.25,
+        base_pct: 2.5,
+        rollover_pool_pct: 5.65,
+        reserve_locked_total_pct: 0,
+        reserve_unlocked_pct: 0.83,
+        v42_left_today_pct: 8.13,
+        own_day_flip_at: '2026-11-24T14:00:00Z',
+      },
+      openaiDecision: {
+        allow: true,
+        v42_spendable_today_pct: 14.29,
+        spent_today_pct: 10.0,
+        remaining_today_pct: 4.29,
+        v42_left_today_pct: 30.02,
+        base_pct: 10.0,
+        rollover_pool_pct: 0,
+        reserve_locked_total_pct: 0,
+        reserve_unlocked_pct: 4.29,
+        own_day_flip_at: '2026-11-23T21:43:25Z',
+      },
+    });
+    const snap = snapshot(
+      { RCR: 72, CCR: 72, 'RCR MM': 87, 'CCR MM': 87, 'RCR Backup': 5 },
+      NOW.toISOString(),
+    );
+    snap.labels['OpenAI'] = {
+      label: 'OpenAI',
+      source: 'openai-wham-usage',
+      five_h_pct_left: 88,
+      five_h_reset_at: '2026-11-23T14:00:00Z',
+      weekly_pct_left: 90,
+      weekly_reset_at: '2026-11-30T21:43:25Z',
+      plan_level: 'prolite',
+      subscription_status: 'active',
+      seen_at: NOW.toISOString(),
+      polled_at: NOW.toISOString(),
+      error: null,
+    };
+
+    const repos = makeRepos();
+    // Simulate Alibaba key parked in tenant_providers (is_active = false) while OpenAI is active.
+    repos.providerRepo.find = jest.fn(async () => [
+      { id: 'tp-ali', label: 'Alibaba', provider: 'alibaba', is_active: false },
+      { id: 'tp-oai', label: 'OpenAI', provider: 'openai', is_active: true },
+    ]) as never;
+
+    const feed = await makeService(makeQuota(snap), repos).feed();
+    const ali = feed.wallets_v2.find((c) => c.name === 'ALIBABA')!;
+    const codex = feed.wallets_v2.find((c) => c.name === 'OPENAI')!;
+
+    expect(ali.allocation_unit).toBe('percent');
+    expect(ali.today_allocation).toBe(8.98);
+    expect(ali.today_used).toBe(8.25);
+    expect(ali.reserve_unlockable).toBe(0.83);
+    expect(ali.reserve_locked).toBe(0);
+    expect(ali.left_today_pct).toBe(8.13);
+    expect(ali.parked).toBe(true);
+    expect(ali.state_code).toBe('parked');
+
+    expect(codex.today_allocation).toBe(14.29);
+    expect(codex.today_used).toBe(10.0);
+    expect(codex.today_left).toBe(4.29);
+    expect(codex.reserve_unlockable).toBe(4.29);
+    expect(codex.left_today_pct).toBe(30.02);
+    expect(codex.parked).toBe(false);
     expect(codex.state_code).toBe('running');
   });
 });

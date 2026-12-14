@@ -418,7 +418,8 @@ export class PublicQuotaService {
     // RET-1008-A: the ONE credits meter, read once per feed for the ALIBABA
     // card (same file the zai-quota mirror serves — never a second meter).
     const alibaba = readAlibabaCreditsReading(nowMs);
-    const walletsV2 = this.buildCards(wallets, ration, nowMs, alibaba, snapshot);
+    const keyActive = await this.readDirectProviderKeyActive();
+    const walletsV2 = this.buildCards(wallets, ration, nowMs, alibaba, snapshot, keyActive);
 
     // Roll fresh rows + OpenAI day-start anchor into the last-known cache.
     this.updateLastKnown(wallets);
@@ -522,17 +523,53 @@ export class PublicQuotaService {
    * ALIBABA is built from the ONE credits meter + the governor's own
    * `alibaba` account (see `alibabaCard`).
    */
+  /**
+   * Read live `tenant_providers.is_active` for direct-card wallets (ALIBABA,
+   * OPENAI) so `/quota.json` & `/wallets/progress` never disagree with
+   * `/wallets/settings` when the governor parks a provider key.
+   * Returns `null` when no matching key rows exist (or have no boolean flag).
+   */
+  private async readDirectProviderKeyActive(): Promise<{
+    alibaba: boolean | null;
+    openai: boolean | null;
+  }> {
+    try {
+      const rows = await this.providerRepo.find({
+        select: ['id', 'label', 'provider', 'is_active'],
+      });
+      const check = (needles: string[]): boolean | null => {
+        const matched = rows.filter((r) => {
+          const hay = `${r.label ?? ''} ${r.provider ?? ''}`.toLowerCase();
+          return needles.some((n) => hay.includes(n));
+        });
+        const withFlag = matched.filter((r) => typeof r.is_active === 'boolean');
+        if (withFlag.length === 0) return null;
+        return withFlag.some((r) => r.is_active === true);
+      };
+      return {
+        alibaba: check(['alibaba', 'qwen', 'dashscope']),
+        openai: check(['openai', 'codex']),
+      };
+    } catch {
+      return { alibaba: null, openai: null };
+    }
+  }
+
   private buildCards(
     wallets: Record<PublicWalletName, PublicQuotaWallet>,
     ration: RationState,
     nowMs: number,
     alibaba: AlibabaCreditsReading,
     snapshot: ZaiQuotaSnapshot,
+    keyActive: { alibaba: boolean | null; openai: boolean | null } = {
+      alibaba: null,
+      openai: null,
+    },
   ): PublicQuotaWalletV2[] {
     const cards: PublicQuotaWalletV2[] = [];
     for (const name of CARD_WALLET_ORDER) {
       if (name === 'OPENAI') {
-        cards.push(this.openaiCard(snapshot, ration, nowMs));
+        cards.push(this.openaiCard(snapshot, ration, nowMs, keyActive.openai));
         continue;
       }
       if (name === 'GEMINI') {
@@ -540,7 +577,7 @@ export class PublicQuotaService {
         continue;
       }
       if (name === 'ALIBABA') {
-        cards.push(this.alibabaCard(ration, alibaba, nowMs));
+        cards.push(this.alibabaCard(ration, alibaba, nowMs, keyActive.alibaba));
         continue;
       }
       const row = wallets[name];
@@ -748,6 +785,7 @@ export class PublicQuotaService {
     snapshot: ZaiQuotaSnapshot,
     ration: RationState,
     nowMs: number,
+    keyActive: boolean | null = null,
   ): PublicQuotaWalletV2 {
     const entries = Object.values(snapshot.labels ?? {});
     const openaiEntry =
@@ -791,8 +829,13 @@ export class PublicQuotaService {
 
     const govAllowed = decision ? decNum(decision.v42_spendable_today_pct) : null;
     const govUsed = decision ? decNum(decision.spent_today_pct) : null;
+    const govRemaining = decision ? decNum(decision.remaining_today_pct) : null;
+    const govLeftTodayPct = decision ? decNum(decision.v42_left_today_pct) : null;
+    const govBasePct = decision ? decNum(decision.base_pct) : null;
+    const govRolloverPct = decision ? decNum(decision.rollover_pool_pct) : null;
     const govReserveUnlocked = decision ? decNum(decision.reserve_unlocked_pct) : null;
     const govReserveLocked = decision ? decNum(decision.reserve_locked_total_pct) : null;
+    const mirrorGovernor = govAllowed !== null;
 
     // Reserve stays LOCKED by default unless explicitly unlocked for today via
     // governor decision, OPENAI_RESERVE_UNLOCKED_UNTIL (> nowMs),
@@ -815,10 +858,14 @@ export class PublicQuotaService {
         : null;
     const reserveUnlockable = stale
       ? null
-      : (govReserveUnlocked ?? (reserveUnlocked ? (availReserve ?? 0) : 0));
+      : mirrorGovernor
+        ? (govReserveUnlocked ?? 0)
+        : (govReserveUnlocked ?? (reserveUnlocked ? (availReserve ?? 0) : 0));
     const reserveLocked = stale
       ? null
-      : (govReserveLocked ?? (reserveUnlocked ? 0 : (availReserve ?? 0)));
+      : mirrorGovernor
+        ? (govReserveLocked ?? 0)
+        : (govReserveLocked ?? (reserveUnlocked ? 0 : (availReserve ?? 0)));
     const effectiveFloor = floorWithReserve + (reserveLocked ?? 0);
 
     // Track day-start weekly_pct_left across Day 1..7 so Day 2+ rollover is exact
@@ -858,34 +905,48 @@ export class PublicQuotaService {
         ? round(Math.max(0, derivedTodayAllocation - derivedTodayLeft), 2)
         : null;
 
+    const effectiveBasePct = mirrorGovernor ? (govBasePct ?? dailyBasePct) : dailyBasePct;
     const todayAllocation = stale ? null : (govAllowed ?? derivedTodayAllocation);
     const todayUsed = stale ? null : (govUsed ?? derivedTodayUsed);
-    const todayLeft =
-      todayAllocation !== null && todayUsed !== null
-        ? round(Math.max(0, todayAllocation - todayUsed), 2)
-        : null;
-    const leftTodayPct =
-      todayAllocation !== null && todayAllocation > 0 && todayLeft !== null
-        ? round((todayLeft / todayAllocation) * 100, 2)
-        : todayAllocation === 0
-          ? 0
+    const todayLeft = stale
+      ? null
+      : mirrorGovernor && govRemaining !== null
+        ? govRemaining
+        : todayAllocation !== null && todayUsed !== null
+          ? round(Math.max(0, todayAllocation - todayUsed), 2)
           : null;
+    const leftTodayPct = stale
+      ? null
+      : mirrorGovernor && govLeftTodayPct !== null
+        ? govLeftTodayPct
+        : todayAllocation !== null && todayAllocation > 0 && todayLeft !== null
+          ? round((todayLeft / todayAllocation) * 100, 2)
+          : todayAllocation === 0
+            ? 0
+            : null;
     const rolloverPct =
-      todayAllocation !== null
-        ? round(Math.max(0, todayAllocation - dailyBasePct - (reserveUnlockable ?? 0)), 2)
-        : 0;
+      mirrorGovernor && govRolloverPct !== null
+        ? govRolloverPct
+        : todayAllocation !== null
+          ? round(Math.max(0, todayAllocation - effectiveBasePct - (reserveUnlockable ?? 0)), 2)
+          : 0;
 
+    const keyParked = keyActive === false;
     const halt =
       decision?.halt === true ||
       decision?.allow === false ||
       (todayLeft !== null && todayLeft <= 0);
     const stateCode: PublicQuotaWalletV2['state_code'] = stale
-      ? halt
-        ? 'halted'
-        : 'error'
-      : halt
-        ? 'halted'
-        : 'running';
+      ? keyParked
+        ? 'parked'
+        : halt
+          ? 'halted'
+          : 'error'
+      : keyParked
+        ? 'parked'
+        : halt
+          ? 'halted'
+          : 'running';
 
     const dayResetsAt =
       typeof decision?.own_day_flip_at === 'string'
@@ -898,7 +959,7 @@ export class PublicQuotaService {
       source: OPENAI_QUOTA_SOURCE,
       used_today_pct: todayUsed,
       allowed_today_pct: todayAllocation,
-      base_pct: stale ? null : dailyBasePct,
+      base_pct: stale ? null : effectiveBasePct,
       reserve_today_pct: reserveUnlockable,
       rollover_pct: stale ? null : rolloverPct,
       day_resets_at: dayResetsAt,
@@ -909,7 +970,7 @@ export class PublicQuotaService {
       weekly_pct_left: weeklyLeft,
       weekly_resets_at: openaiEntry?.weekly_reset_at ?? null,
       pace: null,
-      parked: false,
+      parked: keyParked,
       stale,
       polled_at: openaiEntry?.polled_at ?? null,
       limit_exposed: true,
@@ -1089,9 +1150,13 @@ export class PublicQuotaService {
     ration: RationState,
     reading: AlibabaCreditsReading,
     nowMs: number = Date.now(),
+    keyActive: boolean | null = null,
   ): PublicQuotaWalletV2 {
     const state = reading.state;
     const decision = ration.accounts[ALIBABA_RATION_ACCOUNT]?.decision ?? null;
+    const govSpendablePct = decision ? decNum(decision.v42_spendable_today_pct) : null;
+    const govUsedPctPool = decision ? decNum(decision.spent_today_pct_pool) : null;
+    const govLeftTodayPct = decision ? decNum(decision.v42_left_today_pct) : null;
     const governorDayCap =
       decision === null
         ? null
@@ -1100,6 +1165,7 @@ export class PublicQuotaService {
       decision !== null && typeof decision.own_day_flip_at === 'string'
         ? decision.own_day_flip_at
         : nextUtcClockIso(nowMs, 14, 0);
+    const keyParked = keyActive === false;
     const halt =
       decision?.halt === true || decision?.allow === false || decision?.v42_parked === true;
     const fresh = reading.fresh && state !== null;
@@ -1115,8 +1181,26 @@ export class PublicQuotaService {
     let rolloverPct: number | null = null;
     let reserveUnlockable = decision ? decNum(decision.reserve_unlocked_pct) : null;
     let reserveLocked = decision ? decNum(decision.reserve_locked_total_pct) : null;
+    let mirroredLeftTodayPct: number | null = null;
 
-    if (fresh && state && todayAllocation === null && leftOverall !== null) {
+    // Governor-as-Single-Source-of-Truth: whenever the governor publishes
+    // canonical Owner-v4.2 % math (`v42_spendable_today_pct`), mirror it
+    // verbatim so `/wallets/progress`, `/wallets/settings`, `/quota.json`, and
+    // the Retena Quota Android app never diverge from the governor.
+    if (fresh && state && govSpendablePct !== null) {
+      allocationUnit = 'percent';
+      todayAllocation = govSpendablePct;
+      todayUsed =
+        govUsedPctPool ??
+        (state.used_today !== null && state.credits_total !== null && state.credits_total > 0
+          ? round((state.used_today / state.credits_total) * 100, 2)
+          : 0);
+      basePct = decision ? decNum(decision.base_pct) : null;
+      rolloverPct = decision ? decNum(decision.rollover_pool_pct) : null;
+      reserveUnlockable = reserveUnlockable ?? 0;
+      reserveLocked = reserveLocked ?? 0;
+      mirroredLeftTodayPct = govLeftTodayPct;
+    } else if (fresh && state && todayAllocation === null && leftOverall !== null) {
       allocationUnit = 'percent';
       // 30-day monthly chained allowance (exact Owner-v4.2 model):
       //   daily_slice = 100% / 30 = 3.3333%/day (2.50% base + 0.83% daily reserve).
@@ -1166,20 +1250,26 @@ export class PublicQuotaService {
         ? round(Math.max(0, todayAllocation - todayUsed), 6)
         : null;
     const leftTodayPct =
-      todayAllocation !== null && todayAllocation > 0 && todayLeft !== null
-        ? round((todayLeft / todayAllocation) * 100, 2)
-        : todayAllocation === 0 && todayUsed !== null
-          ? 0
-          : null;
+      mirroredLeftTodayPct !== null
+        ? round(Math.max(0, Math.min(100, mirroredLeftTodayPct)), 2)
+        : todayAllocation !== null && todayAllocation > 0 && todayLeft !== null
+          ? round((todayLeft / todayAllocation) * 100, 2)
+          : todayAllocation === 0 && todayUsed !== null
+            ? 0
+            : null;
     const errorCode =
       reading.file_error ?? (fresh ? (state?.error ?? null) : (state?.error ?? 'stale_reading'));
     const stateCode: PublicQuotaWalletV2['state_code'] = !fresh
-      ? halt
-        ? 'halted'
-        : 'error'
-      : halt
-        ? 'halted'
-        : 'running';
+      ? keyParked
+        ? 'parked'
+        : halt
+          ? 'halted'
+          : 'error'
+      : keyParked
+        ? 'parked'
+        : halt
+          ? 'halted'
+          : 'running';
 
     return {
       name: 'ALIBABA',
@@ -1200,7 +1290,7 @@ export class PublicQuotaService {
       weekly_pct_left: leftOverall,
       weekly_resets_at: fresh && state ? state.reset_at : null,
       pace: null,
-      parked: halt,
+      parked: halt || keyParked,
       stale: !fresh,
       polled_at: state?.read_at ?? null,
       limit_exposed: true,

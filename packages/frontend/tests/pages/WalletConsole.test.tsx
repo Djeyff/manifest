@@ -989,4 +989,73 @@ describe('DailyProgress', () => {
     await waitFor(() => expect(screen.getByText('Owner only')).toBeDefined());
     expect(mockGetPublicQuota).not.toHaveBeenCalled();
   });
+
+  it('triggers 1-click manual reserve release for a wallet via setWalletOverride', async () => {
+    mockFetchWalletOverrides.mockResolvedValue({
+      wallets: [
+        {
+          wallet_id: 'w-alibaba',
+          wallet_name: 'ALIBABA (Qwen)',
+          switches: {
+            release_reserve: {
+              wallet_id: 'w-alibaba',
+              wallet_name: 'ALIBABA (Qwen)',
+              switch_key: 'release_reserve',
+              enabled: false,
+              raw_enabled: false,
+              expired: false,
+              expiry_mode: 'manual',
+              expires_at: null,
+              reason: '',
+              updated_at: null,
+              updated_by_user_id: null,
+              ruling_id: null,
+              last_audit_id: null,
+            },
+          },
+        },
+      ],
+      active: [],
+      active_count: 0,
+      published_at: '2026-12-14T17:00:00Z',
+    });
+    mockSetWalletOverride.mockResolvedValue({
+      override: {
+        wallet_id: 'w-alibaba',
+        wallet_name: 'ALIBABA (Qwen)',
+        switch_key: 'release_reserve',
+        enabled: true,
+        raw_enabled: true,
+        expired: false,
+        expiry_mode: 'until_timestamp',
+        expires_at: '2026-12-15T14:00:00Z',
+        reason: 'Manual reserve release from Daily Progress',
+        updated_at: '2026-12-14T17:01:00Z',
+        updated_by_user_id: 'u-1',
+        ruling_id: null,
+        last_audit_id: 'audit-r1',
+      },
+      previous: { enabled: false },
+      changed: true,
+      audit_id: 'audit-r1',
+      undo_token: 'audit-r1',
+      ruling: null,
+    });
+    render(() => <DailyProgress />);
+    const btn = await waitFor(() =>
+      screen.getByRole('button', { name: "Release today's reserve" }),
+    );
+    fireEvent.click(btn);
+    await waitFor(() =>
+      expect(mockSetWalletOverride).toHaveBeenCalledWith(
+        'w-alibaba',
+        'release_reserve',
+        expect.objectContaining({
+          enabled: true,
+          expiry_mode: 'until_timestamp',
+          expires_at: '2026-12-15T14:00:00Z',
+        }),
+      ),
+    );
+  });
 });

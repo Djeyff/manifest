@@ -67,6 +67,14 @@ export interface RationDecision {
   day_cap_console_credits?: number | null;
   /** RET-934: the governor's estimated plan-day budget for today (credits). */
   budget_today_est_credits?: number | null;
+  /** RET-934: governor's today spend as % of monthly pool (mirror field). */
+  spent_today_pct_pool?: number | null;
+  /** RET-934: governor's monthly left % / credits (mirror fields). */
+  month_left_pct?: number | null;
+  credits_total?: number | null;
+  credits_left?: number | null;
+  /** RET-934 / owner-v4.2: governor's computed % of today left (0..100). */
+  v42_left_today_pct?: number | null;
   /** RET-670-V4.2 pod shape: room left after the owner floor (% points). */
   v42_room_pct?: number | null;
   /** RET-670-V4.2 pod shape: nested provider truth (authoritative unlocked reserve & room). */

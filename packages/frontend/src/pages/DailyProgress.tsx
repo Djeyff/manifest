@@ -6,6 +6,12 @@ import {
   type PublicQuotaFeed,
   type PublicQuotaWalletV2,
 } from '../services/api/public-quota';
+import {
+  fetchWalletOverrides,
+  setWalletOverride,
+  type WalletOverridesGroup,
+  type WalletOverridesListResult,
+} from '../services/api/wallet-settings';
 import { Callout } from '../components/wallet-console/Console';
 
 /**
@@ -196,7 +202,9 @@ function stateChipOf(card: PublicQuotaWalletV2): { label: string; tone: ChipTone
     return { label: 'Error', tone: 'err', grey: true };
   }
   if (code === 'halted') return { label: 'Halted', tone: 'muted', grey: true };
-  if (code === 'parked' || card.parked) return { label: 'Parked', tone: 'muted', grey: true };
+  if (code === 'parked' || card.parked) {
+    return { label: 'Parked by governor', tone: 'warn', grey: true };
+  }
   if (card.stale) return { label: 'Stale', tone: 'warn', grey: isMonthly(card) };
   if (card.name.toUpperCase() === 'GEMINI') return { label: 'Estimate', tone: 'warn', grey: false };
   if (card.pace === 'FAST') return { label: 'Fast', tone: 'warn', grey: false };
@@ -237,12 +245,16 @@ function unitLineOf(card: PublicQuotaWalletV2, heroMeasure: HeroMeasure): string
   return null;
 }
 
-function reserveLineOf(card: PublicQuotaWalletV2): { text: string; unlocked: boolean } | null {
+function reserveLineOf(
+  card: PublicQuotaWalletV2,
+  hasManualControl: boolean,
+): { text: string; unlocked: boolean } | null {
   if (typeof card.reserve_locked === 'number' && card.reserve_locked > 0) {
     const leftToday = leftTodayPctOf(card);
     const prefix = leftToday !== null && leftToday <= 0 ? "Today's base used · " : '';
+    const suffix = hasManualControl ? '' : ' · ask to unlock';
     return {
-      text: `${prefix}Reserve ${card.reserve_locked.toFixed(1)}% locked · ask to unlock`,
+      text: `${prefix}Reserve ${card.reserve_locked.toFixed(1)}% locked${suffix}`,
       unlocked: false,
     };
   }
@@ -261,6 +273,27 @@ function reserveLineOf(card: PublicQuotaWalletV2): { text: string; unlocked: boo
   return null;
 }
 
+function matchOverrideGroup(
+  card: PublicQuotaWalletV2,
+  groups: WalletOverridesGroup[],
+): WalletOverridesGroup | null {
+  const upper = card.name.trim().toUpperCase();
+  const needles =
+    upper === 'OPENAI' || upper === 'CODEX'
+      ? ['openai', 'codex']
+      : upper === 'ALIBABA'
+        ? ['alibaba', 'qwen']
+        : upper === 'GEMINI' || upper === 'ANTIGRAVITY'
+          ? ['gemini', 'antigravity']
+          : [upper.toLowerCase()];
+  return (
+    groups.find((g) => {
+      const hay = `${g.wallet_id} ${g.wallet_name}`.toLowerCase();
+      return needles.some((n) => hay.includes(n));
+    }) ?? null
+  );
+}
+
 function shortTabName(card: PublicQuotaWalletV2): string {
   const upper = card.name.trim().toUpperCase();
   if (upper === 'OPENAI') return 'CODEX';
@@ -275,22 +308,65 @@ export default function DailyProgress() {
     () => access()?.owner === true,
     async (): Promise<PublicQuotaFeed> => getPublicQuota(),
   );
+  const [overrides, { refetch: refetchOverrides }] = createResource(
+    () => access()?.owner === true,
+    async (): Promise<WalletOverridesListResult | null> => {
+      try {
+        return await fetchWalletOverrides();
+      } catch {
+        return null;
+      }
+    },
+  );
   const [walletFilter, setWalletFilter] = createSignal<string>('all');
   const [heroMeasure, setHeroMeasure] = createSignal<HeroMeasure>('left_today');
   const [nowMs, setNowMs] = createSignal<number>(Date.now());
   const [error, setError] = createSignal<string | null>(null);
+  const [notice, setNotice] = createSignal<string | null>(null);
+  const [busyWalletId, setBusyWalletId] = createSignal<string | null>(null);
   const [refreshing, setRefreshing] = createSignal(false);
 
   const refresh = async (manual = false) => {
     if (manual) setRefreshing(true);
     try {
       setNowMs(Date.now());
-      await refetch();
+      await Promise.all([refetch(), refetchOverrides()]);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not refresh quota feed.');
     } finally {
       if (manual) setRefreshing(false);
+    }
+  };
+
+  const toggleReserveRelease = async (
+    card: PublicQuotaWalletV2,
+    group: WalletOverridesGroup,
+    nextEnabled: boolean,
+  ) => {
+    setBusyWalletId(group.wallet_id);
+    setError(null);
+    try {
+      const expiresAt = card.day_resets_at ?? card.unlocks_at ?? null;
+      await setWalletOverride(group.wallet_id, 'release_reserve', {
+        enabled: nextEnabled,
+        expiry_mode: nextEnabled && expiresAt ? 'until_timestamp' : 'manual',
+        expires_at: nextEnabled && expiresAt ? expiresAt : null,
+        reason: nextEnabled
+          ? 'Manual reserve release from Daily Progress'
+          : 'Manual reserve re-lock from Daily Progress',
+      });
+      await Promise.all([refetchOverrides(), refetch()]);
+      const name = card.display_name ?? card.name;
+      setNotice(
+        nextEnabled
+          ? `${name}: today's reserve released (governor syncs on next tick).`
+          : `${name}: reserve re-locked (governor syncs on next tick).`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update reserve release.');
+    } finally {
+      setBusyWalletId(null);
     }
   };
 
@@ -407,6 +483,10 @@ export default function DailyProgress() {
           <Callout tone="danger">{error()!}</Callout>
         </Show>
 
+        <Show when={notice()}>
+          <Callout tone="info">{notice()!}</Callout>
+        </Show>
+
         <Show
           when={feed()}
           fallback={
@@ -501,7 +581,10 @@ export default function DailyProgress() {
                     fmtTodayReset(card.day_resets_at ?? card.unlocks_at, nowMs());
                   const periodReset = () => fmtPeriodReset(card.weekly_resets_at, nowMs());
                   const dayBadge = () => cycleDayBadge(card, nowMs());
-                  const resLine = () => reserveLineOf(card);
+                  const overrideGroup = () => matchOverrideGroup(card, overrides()?.wallets ?? []);
+                  const releaseSwitch = () => overrideGroup()?.switches?.release_reserve ?? null;
+                  const releaseOverrideOn = () => Boolean(releaseSwitch()?.enabled);
+                  const resLine = () => reserveLineOf(card, Boolean(overrideGroup()));
                   const unitLine = () => unitLineOf(card, heroMeasure());
 
                   return (
@@ -584,19 +667,63 @@ export default function DailyProgress() {
                           </Show>
                         </Show>
 
-                        {/* Row 7: Reserve status line */}
-                        <Show when={resLine()}>
-                          {(rl) => (
-                            <div
-                              class={`dp-reserve-line ${
-                                rl().unlocked
-                                  ? 'dp-reserve-line--unlocked'
-                                  : 'dp-reserve-line--locked'
-                              }`}
+                        {/* Row 7: Reserve status + 1-click manual reserve release */}
+                        <Show when={resLine() || overrideGroup()}>
+                          <div class="dp-reserve-row">
+                            <Show
+                              when={resLine()}
+                              fallback={
+                                <span
+                                  class={`dp-reserve-line ${
+                                    releaseOverrideOn()
+                                      ? 'dp-reserve-line--unlocked'
+                                      : 'dp-reserve-line--muted'
+                                  }`}
+                                >
+                                  {releaseOverrideOn()
+                                    ? "Today's reserve released · syncing with governor"
+                                    : 'Daily reserve locked by governor'}
+                                </span>
+                              }
                             >
-                              {rl().text}
-                            </div>
-                          )}
+                              {(rl) => (
+                                <span
+                                  class={`dp-reserve-line ${
+                                    rl().unlocked
+                                      ? 'dp-reserve-line--unlocked'
+                                      : 'dp-reserve-line--locked'
+                                  }`}
+                                >
+                                  {rl().text}
+                                  <Show when={releaseOverrideOn() && !rl().unlocked}>
+                                    {' · syncing…'}
+                                  </Show>
+                                </span>
+                              )}
+                            </Show>
+                            <Show when={overrideGroup()}>
+                              {(grp) => {
+                                const isBusy = () => busyWalletId() === grp().wallet_id;
+                                const isOn = () => releaseOverrideOn();
+                                return (
+                                  <button
+                                    type="button"
+                                    class={`dp-reserve-btn ${
+                                      isOn() ? 'dp-reserve-btn--relock' : 'dp-reserve-btn--release'
+                                    }`}
+                                    disabled={isBusy()}
+                                    onClick={() => void toggleReserveRelease(card, grp(), !isOn())}
+                                  >
+                                    {isBusy()
+                                      ? 'Updating…'
+                                      : isOn()
+                                        ? 'Re-lock reserve'
+                                        : "Release today's reserve"}
+                                  </button>
+                                );
+                              }}
+                            </Show>
+                          </div>
                         </Show>
 
                         {/* Row 8: Clean reset timing block (Today resets vs Week/Month resets) */}
