@@ -6,7 +6,12 @@ import helmet from 'helmet';
 import compression from 'compression';
 import * as express from 'express';
 import { AppModule } from './app.module';
-import { auth, mcpDisabledReason, mcpEnabled } from './auth/auth.instance';
+import {
+  auth,
+  mcpAnonymousClientRegistration,
+  mcpDisabledReason,
+  mcpEnabled,
+} from './auth/auth.instance';
 import { mcpOAuthResponse } from './auth/mcp-oauth-response';
 import { mountMcpDiscovery, mountMcpUnavailable } from './mcp/mcp-discovery';
 import { SpaFallbackFilter } from './common/filters/spa-fallback.filter';
@@ -18,7 +23,6 @@ import {
   createProxyBodyBudgetMiddleware,
 } from './common/middleware/body-parser-limits';
 import {
-  applyPivotClaimCors,
   applyPrivateNetworkAllow,
   buildCorsOptions,
   buildDevAllowedOrigins,
@@ -108,18 +112,6 @@ export async function bootstrap() {
   // already-allow-listed origins, so it's a no-op for a public gateway.
   app.use((req: express.Request, res: express.Response, next: express.NextFunction) => {
     applyPrivateNetworkAllow(req, corsAllowedOrigins, (name, value) => res.setHeader(name, value));
-    next();
-  });
-  // The pivot waiting-list claim is posted from self-hosted dashboards in the
-  // browser, so this one route answers CORS for any origin. Registered before
-  // the allow-list cors middleware so its preflight wins; see
-  // `applyPivotClaimCors` for why this is safe.
-  app.use((req: express.Request, res: express.Response, next: express.NextFunction) => {
-    const handled = applyPivotClaimCors(req, (name, value) => res.setHeader(name, value));
-    if (handled) {
-      res.sendStatus(204);
-      return;
-    }
     next();
   });
   app.enableCors(buildCorsOptions(corsAllowedOrigins));
@@ -213,7 +205,9 @@ export async function bootstrap() {
   // Mount Better Auth handler (needs raw body, before express.json)
   const { toNodeHandler } = await import('better-auth/node');
   const authHandler = (request: Request) =>
-    auth.handler(request).then((response) => mcpOAuthResponse(request, response));
+    auth
+      .handler(request)
+      .then((response) => mcpOAuthResponse(request, response, mcpAnonymousClientRegistration));
   expressApp.all(
     '/api/auth/*splat',
     // Better Auth's adapter checks for a handler property and delegates to it.

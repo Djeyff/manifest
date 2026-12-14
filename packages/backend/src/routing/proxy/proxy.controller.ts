@@ -93,6 +93,7 @@ interface OpenAiModelObject {
   owned_by: string;
   provider_model_id?: string;
   auth_type?: string;
+  context_length?: number;
   capabilities?: OpenAiModelCapabilities;
   cost?: OpenAiModelCost;
 }
@@ -198,6 +199,7 @@ export class ProxyController {
         // them, not the internal `custom:<uuid>` key.
         owned_by: model.providerName ?? model.provider,
       };
+      if (model.contextWindowSource === 'runtime') entry.context_length = model.contextWindow;
       if (includeRouteMetadata) {
         entry.provider_model_id = model.id;
         entry.auth_type = model.authType;

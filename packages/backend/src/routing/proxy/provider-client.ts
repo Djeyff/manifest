@@ -24,6 +24,7 @@ import {
   toAnthropicRequest,
   toResponsesRequest,
   sanitizeOpenAiBody,
+  acceptsChatReasoningEffort,
   collectChatGptSseResponse as chatGptSseCollector,
   convertChatGptResponse as chatGptResponseConverter,
   createChatGptStreamTransformer as chatGptStreamTransformerFactory,
@@ -42,6 +43,7 @@ import {
 } from './proxy-types';
 import { CodexSessionAffinity } from './codex-session-affinity';
 import { ModelsDevReasoningCatalog } from './reasoning-model-catalog';
+import { isConfigurableModelParameter } from './modelparams-capabilities';
 import { toNativeResponsesRequest } from './responses-adapter';
 import { responsesToolNames, ResponsesToolNames } from './responses-tools';
 import { forwardKiroChat } from './kiro-adapter';
@@ -762,7 +764,14 @@ export class ProviderClient {
           : endpoint.buildPath(bareModel);
       let url = `${endpoint.baseUrl}${path}`;
       if (stream) url += '?alt=sse';
-      const innerBody = toGoogleRequest(requestSource, bareModel, ctx.signatureLookup);
+      const capabilityEndpoint = endpoint.parameterCapabilityEndpoint;
+      const supportsTopK =
+        requestSource.top_k !== undefined &&
+        capabilityEndpoint !== undefined &&
+        isConfigurableModelParameter(capabilityEndpoint, bareModel, 'generationConfig.topK');
+      const innerBody = toGoogleRequest(requestSource, bareModel, ctx.signatureLookup, {
+        supportsTopK,
+      });
       const requestBody = endpoint.codeAssistEnvelope
         ? // CodeAssist routes by `cloudaicompanionProject` rather than URL
           // path; the project id was stashed in the OAuth blob's `u` field
@@ -881,6 +890,13 @@ export class ProviderClient {
         endpointKey === 'copilot-responses' ||
         endpointKey === 'xai-responses' ||
         endpoint.acceptsMaxOutputTokens;
+      // Responses endpoints (including ChatGPT Codex) reject Anthropic-style
+      // `cache_control` breakpoints on `input[N].content[M]` parts and tools,
+      // so strip them before translating either native Responses or Chat
+      // Completions payloads.
+      const sanitizedChatGptSource = stripCacheControlMarkers(
+        ctx.apiMode === 'responses' ? body : requestSource,
+      );
       const requestBody =
         ctx.apiMode === 'responses'
           ? // ChatGPT subscription tokens hit the Codex Responses backend, which
@@ -888,7 +904,7 @@ export class ProviderClient {
             // when Manifest returns a non-streaming JSON response to the caller.
             // It also rejects sampling/metadata/cache fields the OpenAI SDK
             // routinely sends, so we drop those before forwarding.
-            toNativeResponsesRequest(body, bareModel, {
+            toNativeResponsesRequest(sanitizedChatGptSource, bareModel, {
               defaultInstructions: endpointKey === 'openai-subscription',
               inputList: endpointKey === 'openai-subscription',
               forceStream: endpointKey === 'openai-subscription',
@@ -897,7 +913,7 @@ export class ProviderClient {
               mapMaxOutputTokens,
               savedRequestParams: ctx.savedRequestParams,
             })
-          : toResponsesRequest(requestSource, bareModel, {
+          : toResponsesRequest(sanitizedChatGptSource, bareModel, {
               // The subscription backend only serves SSE. Manifest buffers it
               // for non-streaming callers in handleNonStreamResponse.
               stream:
@@ -917,6 +933,10 @@ export class ProviderClient {
                 endpointKey === 'xai-responses',
               mapReasoningEffort: mapReasoningSummary,
             });
+      // Codex accepts an explicit Fast mode request on subscription attempts.
+      if (endpointKey === 'openai-subscription' && requestSource.service_tier === 'priority') {
+        requestBody.service_tier = 'priority';
+      }
       if (endpointKey === 'xai-responses' || endpoint.acceptsPromptCacheKey) {
         applyHashedPromptCacheKey(requestBody, ctx.providerCacheKey);
       }
@@ -976,6 +996,18 @@ export class ProviderClient {
     // own provider-specific markers below (those must survive untouched).
     if (shouldStripCacheMarkers(endpointKey)) {
       sanitized = stripCacheControlMarkers(sanitized);
+    }
+    // The translated Chat body no longer carries the native Messages output_config.
+    // Restore its effort only where the Chat API implements `reasoning_effort`.
+    // Bedrock Runtime GPT is left out: its Chat API rejects function tools next to
+    // reasoning, and only Chat callers get rerouted to Responses for that.
+    if (
+      (isMinimax || acceptsChatReasoningEffort(endpointKey)) &&
+      ctx.apiMode === 'messages' &&
+      isRecord(body.output_config) &&
+      typeof body.output_config.effort === 'string'
+    ) {
+      sanitized.reasoning_effort ??= body.output_config.effort;
     }
     // MiniMax M3.x is adaptive-thinking only: `reasoning_effort: none` is
     // rejected upstream with 2013. Strip it on the OpenAI-compatible leg too

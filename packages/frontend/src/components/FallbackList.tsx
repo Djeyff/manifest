@@ -25,6 +25,7 @@ import { providerIcon, customProviderLogo } from './ProviderIcon.js';
 import ModelParamsAffordance from './ModelParamsAffordance.jsx';
 import RouteKeyChip from './RouteKeyChip.js';
 import { useWalletOptions, walletOptionsForProvider } from '../services/api/wallet-options.js';
+import ModelDeprecationTag from './ModelDeprecationTag.jsx';
 import { modelParamsScopeForTier } from 'manifest-shared';
 
 interface FallbackListProps {
@@ -513,6 +514,10 @@ const FallbackList: Component<FallbackListProps> = (props) => {
                         })()}
                       </Show>
                       <span class="fallback-list__model">{modelLabel(model())}</span>
+                      <ModelDeprecationTag
+                        provider={route()?.provider ?? provId()}
+                        model={model()}
+                      />
                       <Show when={skippedInStream(model(), i())}>
                         <span class="routing-card__skipped-badge">Skipped in Stream</span>
                       </Show>

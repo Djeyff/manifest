@@ -166,4 +166,98 @@ describe('cache-marker policy on the OpenAI-compatible leg', () => {
     expect(countCacheControlMarkers(sent)).toBe(3);
     expect(sent.messages[3].content).toEqual(body.messages[3].content);
   });
+
+  it('strips cache_control markers before Codex /responses translation (Chat Completions -> Codex)', async () => {
+    mockFetch.mockResolvedValueOnce(
+      new Response(
+        'event: response.completed\ndata: {"response":{"output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}]}}\n\n',
+        { status: 200 },
+      ),
+    );
+    const body = {
+      messages: [
+        {
+          role: 'system',
+          content: [{ type: 'text', text: 'system block', cache_control: EPHEMERAL }],
+        },
+        {
+          role: 'user',
+          content: [{ type: 'text', text: 'hello', cache_control: EPHEMERAL }],
+          cache_control: EPHEMERAL,
+        },
+      ],
+      tools: [
+        {
+          type: 'function',
+          function: { name: 'lookup', parameters: { type: 'object', properties: {} } },
+          cache_control: EPHEMERAL,
+        },
+      ],
+    };
+    const snapshot = structuredClone(body);
+
+    const result = await client.forward({
+      provider: 'openai',
+      apiKey: 'oauth-token',
+      authType: 'subscription',
+      model: 'gpt-6.3-astra',
+      body,
+      stream: false,
+    });
+
+    expect(result.response.ok).toBe(true);
+    const sent = wireBody();
+    expect(countCacheControlMarkers(sent)).toBe(0);
+    expect(sent.input[0].content).toEqual([{ type: 'input_text', text: 'hello' }]);
+    expect(sent.input[0].content[0]).not.toHaveProperty('cache_control');
+    expect(sent.input[0]).not.toHaveProperty('cache_control');
+    expect(sent.tools).toEqual([
+      {
+        type: 'function',
+        name: 'lookup',
+        parameters: { type: 'object', properties: {} },
+      },
+    ]);
+    expect(body).toEqual(snapshot);
+  });
+
+  it('strips cache_control markers on native Responses payloads routed to Codex', async () => {
+    mockFetch.mockResolvedValueOnce(
+      new Response(
+        'event: response.completed\ndata: {"response":{"output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}]}}\n\n',
+        { status: 200 },
+      ),
+    );
+    const body = {
+      cache_control: EPHEMERAL,
+      instructions: 'Be helpful.',
+      input: [
+        {
+          type: 'message',
+          role: 'user',
+          cache_control: EPHEMERAL,
+          content: [{ type: 'input_text', text: 'hi', cache_control: EPHEMERAL }],
+        },
+      ],
+      tools: [{ type: 'function', name: 'lookup', cache_control: EPHEMERAL }],
+    };
+
+    const result = await client.forward({
+      provider: 'openai',
+      apiKey: 'oauth-token',
+      authType: 'subscription',
+      apiMode: 'responses',
+      model: 'gpt-6.3-astra',
+      body,
+      stream: false,
+    });
+
+    expect(result.response.ok).toBe(true);
+    const sent = wireBody();
+    expect(countCacheControlMarkers(sent)).toBe(0);
+    expect(sent.cache_control).toBeUndefined();
+    expect(sent.input[0]).not.toHaveProperty('cache_control');
+    expect(sent.input[0].content).toEqual([{ type: 'input_text', text: 'hi' }]);
+    expect(sent.tools).toEqual([{ type: 'function', name: 'lookup' }]);
+  });
 });

@@ -377,6 +377,35 @@ describe('ProviderClient — Codex prompt-cache affinity (openai-subscription)',
 
     expect(prepareSpy).toHaveBeenCalledWith('oauth-token', expect.any(Object));
   });
+
+  it('isolates x-codex-turn-state per model when sharing prompt_cache_key and survives errors on another model', async () => {
+    const completed =
+      'event: response.completed\ndata: {"response":{"output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}]}}\n\n';
+    mockFetch
+      .mockResolvedValueOnce(
+        new Response(completed, { status: 200, headers: { 'x-codex-turn-state': 'turn-astra' } }),
+      )
+      .mockResolvedValueOnce(
+        new Response(completed, { status: 200, headers: { 'x-codex-turn-state': 'turn-luna' } }),
+      )
+      .mockResolvedValueOnce(new Response('{"error":"bad"}', { status: 500 }))
+      .mockResolvedValueOnce(new Response(completed, { status: 200 }))
+      .mockResolvedValueOnce(new Response(completed, { status: 200 }));
+
+    const sharedBody = { ...body, prompt_cache_key: 'shared-conv-1' };
+    await client.forward({ ...subscriptionOpts, model: 'gpt-6.3-astra', body: sharedBody });
+    await client.forward({ ...subscriptionOpts, model: 'gpt-6-luna', body: sharedBody });
+    // Upstream failure on gpt-6.3-astra drops only astra's turn-state.
+    await client.forward({ ...subscriptionOpts, model: 'gpt-6.3-astra', body: sharedBody });
+    // Next calls for both models: astra has no turn-state, luna keeps turn-luna.
+    await client.forward({ ...subscriptionOpts, model: 'gpt-6.3-astra', body: sharedBody });
+    await client.forward({ ...subscriptionOpts, model: 'gpt-6-luna', body: sharedBody });
+
+    const astraRetryHeaders = mockFetch.mock.calls[3][1].headers as Record<string, string>;
+    const lunaNextHeaders = mockFetch.mock.calls[4][1].headers as Record<string, string>;
+    expect(astraRetryHeaders).not.toHaveProperty('x-codex-turn-state');
+    expect(lunaNextHeaders['x-codex-turn-state']).toBe('turn-luna');
+  });
 });
 
 describe('ProviderClient — anthropic-beta merge', () => {

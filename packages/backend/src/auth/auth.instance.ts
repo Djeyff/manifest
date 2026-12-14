@@ -1,4 +1,5 @@
 import { betterAuth } from 'better-auth';
+import { APIError } from 'better-auth/api';
 import type { Auth } from 'better-auth';
 import { jwt } from 'better-auth/plugins';
 import { cimd } from '@better-auth/cimd';
@@ -9,6 +10,8 @@ import { VerifyEmailEmail } from '../notifications/emails/verify-email';
 import { ResetPasswordEmail } from '../notifications/emails/reset-password';
 import { sendEmail } from '../notifications/services/email-providers/send-email';
 import { isBillingEnabled, getStripeClient } from '../billing/billing.config';
+import { getCheckoutSessionParams } from '../billing/checkout-session-params';
+import { isAccountTransferSubscription } from '../billing/subscription-transfer';
 import { optionalPositiveInteger } from '../config/env.util';
 import {
   previousPlanFromEvent,
@@ -19,6 +22,7 @@ import {
 import { fetchClientMetadataResource } from './cimd-client-metadata-fetch';
 import { authOriginFromEnv, mcpAvailability } from './mcp-availability';
 import { MCP_READ_SCOPE, MCP_WRITE_SCOPE, MCP_SCOPES } from './mcp-scopes';
+import { canCreateUser, signupsEnabled, SIGNUPS_DISABLED_MESSAGE } from './signup-policy';
 
 const port = process.env['PORT'] ?? '3001';
 const isDev = (process.env['NODE_ENV'] ?? '') !== 'production';
@@ -47,6 +51,8 @@ export const mcpResource = `${authOrigin}/api/v1/mcp`;
 const mcpDecision = mcpAvailability();
 export const mcpEnabled = mcpDecision.enabled;
 export const mcpDisabledReason = mcpDecision.reason;
+export const mcpAnonymousClientRegistration =
+  mcpEnabled && process.env['MCP_ALLOW_ANONYMOUS_CLIENT_REGISTRATION'] === 'true';
 export { MCP_READ_SCOPE, MCP_WRITE_SCOPE, MCP_SCOPES } from './mcp-scopes';
 
 const CLOUD_ORIGINS = ['https://app.manifest.build', 'https://gateway.manifest.build'];
@@ -139,6 +145,22 @@ function createDatabaseConnection() {
 
 const database = createDatabaseConnection();
 
+/**
+ * Closed sign-ups are enforced on the user insert itself, so email sign-up,
+ * first-time OAuth login and any later path are refused alike. Better Auth's
+ * own `emailAndPassword.disableSignUp` would also refuse the setup wizard's
+ * `signUpEmail()` call, which creates the first admin. The OAuth callback
+ * turns the thrown code into `/login?error=SIGNUPS_DISABLED`.
+ *
+ * The policy is read per call, not at import: this module loads before Nest's
+ * ConfigModule copies `.env` into `process.env`, so a `MANIFEST_MODE` or
+ * `SIGNUPS_ENABLED` set only in `.env` would otherwise be missed.
+ */
+async function guardUserCreation(): Promise<void> {
+  if (await canCreateUser(database, signupsEnabled())) return;
+  throw new APIError('FORBIDDEN', { code: 'SIGNUPS_DISABLED', message: SIGNUPS_DISABLED_MESSAGE });
+}
+
 const betterAuthSecret = process.env['BETTER_AUTH_SECRET'] ?? '';
 const nodeEnv = process.env['NODE_ENV'] ?? '';
 
@@ -195,10 +217,14 @@ function buildPlugins() {
       subscription: {
         enabled: true,
         plans,
+        getCheckoutSessionParams,
         onSubscriptionComplete: async ({ event, subscription }) => {
           await sendSubscriptionConfirmedEmail(database, event, subscription);
         },
-        onSubscriptionCreated: async ({ event, subscription }) => {
+        onSubscriptionCreated: async ({ event, subscription, stripeSubscription }) => {
+          // A subscription moved from the former Stripe account changes nothing
+          // for the subscriber, so it gets no "subscription confirmed" email.
+          if (isAccountTransferSubscription(stripeSubscription)) return;
           await sendSubscriptionConfirmedEmail(database, event, subscription);
         },
         onSubscriptionUpdate: async ({ event, subscription }) => {
@@ -235,12 +261,11 @@ function buildMcpPlugins() {
       resourceSeedMode: 'overwrite',
       clientRegistrationDefaultScopes: [MCP_READ_SCOPE],
       clientRegistrationAllowedScopes: [MCP_WRITE_SCOPE, 'offline_access'],
-      // DCR stays available to signed-in users, but anonymous registration is
-      // off: a client that can point a URL at a verified metadata document
-      // (CIMD) identifies itself, and everyone else must be added by an
-      // operator. This is the MCP 2026-07-28 posture.
       allowDynamicClientRegistration: true,
-      allowUnauthenticatedClientRegistration: false,
+      // Let operators opt in for clients that need DCR before user sign-in.
+      allowUnauthenticatedClientRegistration: mcpAnonymousClientRegistration,
+      // Vibe omits application_type when registering its HTTP loopback callback.
+      clientRegistrationDefaultApplicationType: mcpAnonymousClientRegistration ? 'infer' : 'web',
       clientRegistrationRequirePKCE: true,
     }),
     cimd({
@@ -327,6 +352,9 @@ const pluginAuth = betterAuth({
       enabled: !!(process.env['DISCORD_CLIENT_ID'] && process.env['DISCORD_CLIENT_SECRET']),
       scope: ['identify', 'email'],
     },
+  },
+  databaseHooks: {
+    user: { create: { before: guardUserCreation } },
   },
   trustedOrigins: buildTrustedOrigins(),
 });

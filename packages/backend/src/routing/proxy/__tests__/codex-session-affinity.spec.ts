@@ -179,6 +179,50 @@ describe('CodexSessionAffinity', () => {
       expect(other.headers).not.toHaveProperty('x-codex-turn-state');
     });
 
+    it('isolates turn-state per model when two models share a prompt_cache_key', () => {
+      const astra = affinity.prepare('token', {
+        model: 'gpt-6.3-astra',
+        prompt_cache_key: 'conv-1',
+      });
+      const luna = affinity.prepare('token', { model: 'gpt-6-luna', prompt_cache_key: 'conv-1' });
+      expect(astra.storeKey).not.toBe(luna.storeKey);
+
+      affinity.capture(astra.storeKey, okResponseWithTurnState('turn-astra'));
+      affinity.capture(luna.storeKey, okResponseWithTurnState('turn-luna'));
+
+      expect(
+        affinity.prepare('token', { model: 'gpt-6.3-astra', prompt_cache_key: 'conv-1' }).headers[
+          'x-codex-turn-state'
+        ],
+      ).toBe('turn-astra');
+      expect(
+        affinity.prepare('token', { model: 'gpt-6-luna', prompt_cache_key: 'conv-1' }).headers[
+          'x-codex-turn-state'
+        ],
+      ).toBe('turn-luna');
+
+      // An upstream error on one model must not evict the other model's turn-state.
+      affinity.capture(astra.storeKey, new Response('{}', { status: 500 }));
+      expect(
+        affinity.prepare('token', { model: 'gpt-6.3-astra', prompt_cache_key: 'conv-1' }).headers,
+      ).not.toHaveProperty('x-codex-turn-state');
+      expect(
+        affinity.prepare('token', { model: 'gpt-6-luna', prompt_cache_key: 'conv-1' }).headers[
+          'x-codex-turn-state'
+        ],
+      ).toBe('turn-luna');
+    });
+
+    it('supports an explicit optional model parameter overriding requestBody.model', () => {
+      const first = affinity.prepare('token', { prompt_cache_key: 'conv-1' }, 'gpt-6.3-astra');
+      const second = affinity.prepare('token', { prompt_cache_key: 'conv-1' }, 'gpt-6-luna');
+      expect(first.storeKey).not.toBe(second.storeKey);
+      affinity.capture(first.storeKey, okResponseWithTurnState('turn-astra'));
+      expect(
+        affinity.prepare('token', { prompt_cache_key: 'conv-1' }, 'gpt-6-luna').headers,
+      ).not.toHaveProperty('x-codex-turn-state');
+    });
+
     it('overwrites the stored token with the most recent one', () => {
       const { storeKey } = affinity.prepare('token', { prompt_cache_key: 'conv-1' });
       affinity.capture(storeKey, okResponseWithTurnState('turn-1'));

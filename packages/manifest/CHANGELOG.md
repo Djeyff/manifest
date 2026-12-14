@@ -1,5 +1,83 @@
 # manifest
 
+## 6.32.0
+
+### Minor Changes
+
+- ad05ef2: Add `SIGNUPS_ENABLED` to control whether new accounts can register. Self-hosted installs now refuse new sign-ups (email and first-time social login) once the admin account exists; set `SIGNUPS_ENABLED=true` to let anyone who can reach the instance register again. Manifest Cloud stays open.
+
+### Patch Changes
+
+- 78c4595: The self-hosted sign-up survey now carries the install's anonymous telemetry id when telemetry is on, so the team can read the answers next to the install's usage report. With `MANIFEST_TELEMETRY_DISABLED=1` the survey is sent without it.
+- cc8717e: The self-hosted sign-up survey asks for company size as "Just me", 2–10 and 11–100 instead of 1–20 and 21–100, so solo users stand apart from small teams.
+- 19776b1: The anonymous telemetry report of a self-hosted install now also says where it runs (Docker, Kubernetes, Railway…), how many accounts it has, how fast and how its requests end (served, saved by a fallback or Auto-fix, failed), where failures came from (provider, network, setup, limits, the caller's own request) and which features are set up. Still no prompts, model names, emails or keys. Opt out with `MANIFEST_TELEMETRY_DISABLED=1`.
+
+## 6.31.1
+
+### Patch Changes
+
+- 3c5ba66: Discover every Gemini model when connecting with an API key by following the models API pagination
+- 25302f1: A self-hosted install that has not reported yet sends its first anonymous telemetry report one minute after it starts, instead of at a random time in its first 24 hours. The installer writes the telemetry opt-out into `.env` before the first start when run as `MANIFEST_TELEMETRY_DISABLED=1 bash install.sh`.
+
+## 6.31.0
+
+### Minor Changes
+
+- c9860e7: Collect VAT at checkout on the new Stripe account and show "+ tax" next to the Pro price. Existing subscribers move to the new account at the same price and renewal date, with nothing to do.
+- fe6e4a8: Show when a model you route to is deprecated or scheduled for shutdown by its provider. A small tag appears next to the model's name on the Routing page and in the model picker, and the notification bell lists the models a harness still routes to once the shutdown is close or has passed. The data is a public catalogue read with a plain GET that sends nothing about your install; set `MODEL_DEPRECATIONS_DISABLED=true` to turn it off or `MODEL_DEPRECATIONS_URL` to read it from your own mirror.
+
+### Patch Changes
+
+- 0b865cc: Honor the reasoning effort set by Messages clients when forwarding requests to xAI and DeepSeek Chat Completions.
+- 8788039: Honor the reasoning effort set by Messages clients when forwarding requests to MiniMax's Chat Completions API.
+- 1ce7940: Update Node.js and dependencies to address published security advisories in the gateway.
+- 6bd9cc7: Remove the "Autofix is inactive" notifications from the dashboard bell.
+- 02fe80a: Keep requests that select their own model out of the harness overview once the provider call starts, including while they are pending.
+- ffa0d28: Remove the retired `POST /api/v1/waitlist/autofix/claim` and `POST /api/v1/waitlist/pivot/claim` endpoints. Older self-hosted dashboards that still post to them now get a 404.
+
+## 6.30.0
+
+### Minor Changes
+
+- 2670023: Let users manage saved custom providers in workspaces without a harness.
+- 73302a9: Detect llama.cpp runtime context limits and use them in OpenCode setup for local models.
+
+### Patch Changes
+
+- 70567b7: Bump the Claude Code user agent sent to Anthropic subscription endpoints to 2.1.326, since Anthropic now rejects requests from Claude Code older than 2.1.290 with `claude_code_version_too_old`
+- c1f54be: Keep the selected chart tab when opening its information tooltip.
+- 89b541a: Move keyboard focus into Manage connection and restore it when the dialog closes.
+- 1ea70eb: Show one error notification for each failed connection refresh or disconnect and stack notifications.
+- 0f43d00: Keep the Manage connection dialog stable when refreshing models.
+- ce9f73b: Refresh only the selected connection and report when its model refresh fails.
+- 422b110: Show Manifest Request IDs in the Recent Requests table on connection pages.
+- 4956477: Prevent duplicate rename and delete requests when pressing Enter in Manage connection.
+- 5a9a452: Make the connection attempt cards keyboard-accessible links to Requests.
+- 7a01622: Support the `top_k` alias for Gemini 2.5 Flash-Lite on the Gemini Developer API.
+- fc6b487: Rewrite `max_tokens` to `max_completion_tokens` for GPT-6 and later models on OpenAI and Copilot, as already done for o-series and GPT-5, and drop `max_tokens` when a request for these models sends both
+- 8696095: Show saved llama.cpp and LM Studio models in the routing model picker.
+- 0549c94: Show the saved models, status, and provider icon for local llama.cpp and LM Studio connections. Hide older connections with an active replacement and redirect their details links.
+- 6e62116: Preserve OpenAI Fast mode requests from Chat Completions on subscription routes, including account fallback.
+- 174fa8e: Fix the jump when opening the Connect provider dialog.
+- f5c5772: Remove the New badges from the MCP server and CLI sidebar links.
+- bb98ae5: Keep the caller's `reasoning.effort` when a `/v1/responses` request is routed to a Chat Completions provider, forwarded as `reasoning_effort` on routes that support it.
+- 020db36: Routing and provider changes now apply right away on every server instance. Previously a change to a tier's model, fallbacks, provider keys or custom routing could take up to two minutes to show in the dashboard and to reach live requests.
+- c7e9d40: Fix model discovery when connecting llama.cpp or LM Studio from Providers → Local.
+
+## 6.29.4
+
+### Patch Changes
+
+- 809861b: Anthropic Messages responses whose tool arguments are JSON null or another non-object now send `tool_use.input` as `{}`, including streamed `input_json_delta` chunks. A missing payload was already empty; `"null"` and `"[]"` were forwarded and rejected.
+- 2299cec: Add claude-fable-5-2 to the Anthropic subscription model catalog so Claude Max / Pro connections can serve it instead of silently falling through to an API key
+- 3553466: Bedrock discovery now lists the `us.` and `global.` Runtime inference profiles of GPT-6.1 Sol. By default, Chat Completions requests with function tools to these profiles are served through Runtime Responses, which drops sampling parameters such as `temperature` and `top_p`, as for the other Bedrock Runtime GPT profiles. Set `BEDROCK_RUNTIME_CHAT_VIA_RESPONSES=false` to keep them on Runtime Chat Completions.
+- c56519a: Bedrock discovery now lists the US and Global Runtime inference profiles for GPT-6.1 Terra, GPT-6.2 Sol, and GPT-6.2 Astra.
+- d22f58d: Bound and coalesce shared reasoning-cache writes during database stalls.
+- 34bb5b5: Show GPT-6.2 Sol and Astra in ChatGPT subscription model discovery by updating the client version to `0.170.0`.
+- edbe1a2: Open the matching guide from the dashboard's Docs link on the MCP and CLI pages.
+- fa933f5: Fix OAuth discovery for MCP clients that probe with GET. Set `MCP_ALLOW_ANONYMOUS_CLIENT_REGISTRATION=true` to enable dynamic client registration before users sign in and grant access.
+- 459f03f: Fix saved `reasoning_effort` and `max_completion_tokens` being sent as-is on Responses API routes, where the provider rejected them and the setting never applied
+
 ## 6.29.3
 
 ### Patch Changes
