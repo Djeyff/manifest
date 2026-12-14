@@ -1024,14 +1024,19 @@ export class PublicQuotaService {
         Math.min(dailyReservePct, Math.max(0, dailySlicePct - todayUsedPct)),
         2,
       );
-      // Antigravity/Gemini counter resets at owner midnight (America/Santo_Domingo = 04:00Z)
-      const dayResetsAt = nextUtcClockIso(nowMs, 4, 0);
-      // Next Monday 04:00Z (12:00 AM SDQ) for weekly rolling window anchor
-      const d = new Date(nowMs);
-      const daysToMon = (8 - d.getUTCDay()) % 7 || 7;
-      const weeklyResetsAt = new Date(
-        Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + daysToMon, 4, 0, 0, 0),
-      ).toISOString();
+      // Real Google AI / Antigravity weekly refresh anchor:
+      // Owner verified 2d 8h left at 2026-12-14T19:18Z -> 2026-12-17T03:18:00Z
+      // (Wed Dec 16 · 11:18 PM AST), repeating every 7 days.
+      const WEEK_MS = 7 * 86_400_000;
+      const anchorRaw = process.env.GEMINI_WEEKLY_RESET_ANCHOR_ISO ?? '2026-12-17T03:18:00.000Z';
+      const anchorMs = Date.parse(anchorRaw);
+      let weeklyResetMs = Number.isFinite(anchorMs)
+        ? anchorMs
+        : Date.parse('2026-12-17T03:18:00.000Z');
+      while (weeklyResetMs <= nowMs) weeklyResetMs += WEEK_MS;
+      while (weeklyResetMs - WEEK_MS > nowMs) weeklyResetMs -= WEEK_MS;
+      const weeklyResetsAt = new Date(weeklyResetMs).toISOString();
+      const dayResetsAt = nextAnchorClockIso(nowMs, weeklyResetsAt, 3, 18);
 
       return {
         name: 'GEMINI',

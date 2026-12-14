@@ -140,7 +140,7 @@ function cycleDayBadge(card: PublicQuotaWalletV2, nowMs: number): string | null 
     Math.max(0, Math.floor((resetMs - nowMs) / 86_400_000)),
   );
   const dayNum = cycleDays - futureDays;
-  return `Day ${dayNum} of ${cycleDays}`;
+  return `Day ${dayNum}/${cycleDays}`;
 }
 
 function leftTodayPctOf(card: PublicQuotaWalletV2): number | null {

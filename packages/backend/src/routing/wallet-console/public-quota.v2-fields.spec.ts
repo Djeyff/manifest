@@ -762,4 +762,32 @@ describe('public quota RET-1008-A (ALIBABA card + day trio, readings only)', () 
     expect(codex.parked).toBe(false);
     expect(codex.state_code).toBe('running');
   });
+
+  it('anchors GEMINI weekly_resets_at to 2d 8h ahead (Day 5/7 at 2026-12-14T19:18Z) and rolls every 7d', async () => {
+    writeFileSync(
+      join(rationDir, 'antigravity-usage.json'),
+      JSON.stringify({
+        today: 120,
+        five_h: 40,
+        week: 1200,
+        last_run_at: '2026-12-14T19:15:00.000Z',
+      }),
+    );
+    const prevGeminiDir = process.env.MANIFEST_GEMINI_LEDGER_DIR;
+    process.env.MANIFEST_GEMINI_LEDGER_DIR = rationDir;
+    jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-14T19:18:00.000Z'));
+    try {
+      const feed = await freshFeed();
+      const gem = feed.wallets_v2.find((c) => c.name === 'GEMINI')!;
+      expect(gem.weekly_resets_at).toBe('2026-12-17T03:18:00.000Z');
+      expect(gem.day_resets_at).toBe('2026-12-15T03:18:00.000Z');
+      const remainingMs =
+        Date.parse(gem.weekly_resets_at!) - Date.parse('2026-12-14T19:18:00.000Z');
+      const futureDays = Math.floor(remainingMs / 86_400_000);
+      expect(futureDays).toBe(2); // Day 5/7 (2d 8h left)
+    } finally {
+      if (prevGeminiDir === undefined) delete process.env.MANIFEST_GEMINI_LEDGER_DIR;
+      else process.env.MANIFEST_GEMINI_LEDGER_DIR = prevGeminiDir;
+    }
+  });
 });
