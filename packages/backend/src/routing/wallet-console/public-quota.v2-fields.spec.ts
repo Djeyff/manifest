@@ -489,9 +489,10 @@ describe('public quota RET-1008-A (ALIBABA card + day trio, readings only)', () 
     // locked stays null and the unlockable falls back to the formula strip.
     expect(byName.MAIN.reserve_locked).toBeNull();
     expect(byName.MAIN.reserve_unlockable).toBe(4.285714);
-    // ALIBABA (no reserve fields on the ret934 account): both null.
-    expect(byName.ALIBABA.reserve_locked).toBeNull();
-    expect(byName.ALIBABA.reserve_unlockable).toBeNull();
+    // ALIBABA derives daily fair-share + 25% unlocked reserve cushion when governor has no credit cap.
+    expect(byName.ALIBABA.reserve_locked).toBe(0);
+    expect(byName.ALIBABA.reserve_unlockable).toBeGreaterThan(0);
+    expect(byName.ALIBABA.left_today_pct).toBeGreaterThan(0);
   });
 
   it('RET-1119-B: prefers v42_provider_truth.reserve_unlocked_pct (0.0) over spendable - room headroom', async () => {

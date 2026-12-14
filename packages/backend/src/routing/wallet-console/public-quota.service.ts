@@ -531,7 +531,7 @@ export class PublicQuotaService {
         continue;
       }
       if (name === 'ALIBABA') {
-        cards.push(this.alibabaCard(ration, alibaba));
+        cards.push(this.alibabaCard(ration, alibaba, nowMs));
         continue;
       }
       const row = wallets[name];
@@ -814,6 +814,11 @@ export class PublicQuotaService {
         ? 'halted'
         : 'running';
 
+    const dayResetsAt =
+      typeof decision?.own_day_flip_at === 'string'
+        ? decision.own_day_flip_at
+        : nextUtcClockIso(nowMs, 10, 5);
+
     return {
       name: 'OPENAI',
       plan_name: PLAN_CHIP_BY_NAME.OPENAI,
@@ -823,8 +828,7 @@ export class PublicQuotaService {
       base_pct: stale ? null : basePct,
       reserve_today_pct: reserveUnlockable,
       rollover_pct: 0,
-      day_resets_at:
-        typeof decision?.own_day_flip_at === 'string' ? decision.own_day_flip_at : null,
+      day_resets_at: dayResetsAt,
       five_h_used_pct: fiveHUsed,
       five_h_resets_at: openaiEntry?.five_h_reset_at ?? null,
       five_h_rule: 'openai-wham-usage primary 5-hour window',
@@ -853,7 +857,7 @@ export class PublicQuotaService {
       reserve_unlockable: reserveUnlockable,
       state: stale ? 'reading lost' : stateCode,
       state_code: stateCode,
-      unlocks_at: typeof decision?.own_day_flip_at === 'string' ? decision.own_day_flip_at : null,
+      unlocks_at: dayResetsAt,
       last_reading_at: openaiEntry?.polled_at ?? null,
       error: stale ? (openaiEntry?.error ?? 'stale_reading') : null,
     };
@@ -927,7 +931,11 @@ export class PublicQuotaService {
    * is the governor's own published ret934 field; until the governor
    * publishes it the day figures stay null (slice B owns that rule).
    */
-  private alibabaCard(ration: RationState, reading: AlibabaCreditsReading): PublicQuotaWalletV2 {
+  private alibabaCard(
+    ration: RationState,
+    reading: AlibabaCreditsReading,
+    nowMs: number = Date.now(),
+  ): PublicQuotaWalletV2 {
     const state = reading.state;
     const decision = ration.accounts[ALIBABA_RATION_ACCOUNT]?.decision ?? null;
     const governorDayCap =
@@ -935,11 +943,9 @@ export class PublicQuotaService {
         ? null
         : (decNum(decision.day_cap_console_credits) ?? decNum(decision.budget_today_est_credits));
     const unlocksAt =
-      decision === null
-        ? null
-        : typeof decision.own_day_flip_at === 'string'
-          ? decision.own_day_flip_at
-          : null;
+      decision !== null && typeof decision.own_day_flip_at === 'string'
+        ? decision.own_day_flip_at
+        : nextUtcClockIso(nowMs, 14, 0);
     const halt =
       decision?.halt === true || decision?.allow === false || decision?.v42_parked === true;
     const fresh = reading.fresh && state !== null;
@@ -948,16 +954,40 @@ export class PublicQuotaService {
     // figures, never a zero (the meter's own stale verdict + the RET-936
     // serve-time age check are both applied by readAlibabaCreditsReading).
     const leftOverall = fresh && state ? state.pct_left : null;
-    const todayUsed = fresh && state ? state.used_today : null;
-    const todayAllocation = fresh ? governorDayCap : null;
+    let allocationUnit: 'percent' | 'credits' = 'credits';
+    let todayAllocation = fresh ? governorDayCap : null;
+    let todayUsed = fresh && state ? state.used_today : null;
+    let basePct: number | null = null;
+    let reserveUnlockable = decision ? decNum(decision.reserve_unlocked_pct) : null;
+    let reserveLocked = decision ? decNum(decision.reserve_locked_total_pct) : null;
+
+    if (fresh && state && todayAllocation === null && leftOverall !== null) {
+      allocationUnit = 'percent';
+      const resetMs = state.reset_at ? Date.parse(state.reset_at) : NaN;
+      const daysLeft =
+        Number.isFinite(resetMs) && resetMs > nowMs
+          ? Math.max(1, Math.ceil((resetMs - nowMs) / 86_400_000))
+          : 20;
+      const dailySharePct = round(leftOverall / daysLeft, 2);
+      basePct = round(dailySharePct * 0.75, 2);
+      const reservePct = round(Math.max(0, dailySharePct - basePct), 2);
+      todayAllocation = dailySharePct;
+      todayUsed =
+        state.used_today !== null && state.credits_total !== null && state.credits_total > 0
+          ? round((state.used_today / state.credits_total) * 100, 2)
+          : 0;
+      if (reserveUnlockable === null) reserveUnlockable = reservePct;
+      if (reserveLocked === null) reserveLocked = 0;
+    }
+
     const todayLeft =
-      todayAllocation !== null && todayUsed !== null ? round(todayAllocation - todayUsed, 6) : null;
+      todayAllocation !== null && todayUsed !== null
+        ? round(Math.max(0, todayAllocation - todayUsed), 6)
+        : null;
     const leftTodayPct =
       todayAllocation !== null && todayAllocation > 0 && todayLeft !== null
         ? round((todayLeft / todayAllocation) * 100, 2)
         : null;
-    const reserveLocked = decision ? decNum(decision.reserve_locked_total_pct) : null;
-    const reserveUnlockable = decision ? decNum(decision.reserve_unlocked_pct) : null;
     const errorCode =
       reading.file_error ?? (fresh ? (state?.error ?? null) : (state?.error ?? 'stale_reading'));
     const stateCode: PublicQuotaWalletV2['state_code'] = !fresh
@@ -974,9 +1004,9 @@ export class PublicQuotaService {
       source: ALIBABA_QUOTA_SOURCE,
       // Percent fields of the v1-shaped card stay null: the ALIBABA pool is
       // a monthly credit pool, so its day numbers are credits, not %.
-      used_today_pct: null,
-      allowed_today_pct: null,
-      base_pct: null,
+      used_today_pct: allocationUnit === 'percent' ? todayUsed : null,
+      allowed_today_pct: allocationUnit === 'percent' ? todayAllocation : null,
+      base_pct: basePct,
       reserve_today_pct: reserveUnlockable,
       rollover_pct: null,
       day_resets_at: unlocksAt,
@@ -1006,7 +1036,7 @@ export class PublicQuotaService {
       today_left: todayLeft,
       left_today: todayLeft,
       left_today_pct: leftTodayPct,
-      allocation_unit: 'credits',
+      allocation_unit: allocationUnit,
       reserve_locked: reserveLocked,
       reserve_unlockable: reserveUnlockable,
       state: fresh ? stateCode : 'reading lost',
@@ -1357,4 +1387,19 @@ export class PublicQuotaService {
       this.logger.warn(`public-quota: last-known file unreadable, ignoring: ${error}`);
     }
   }
+}
+
+/** Next upcoming occurrence of `hourUtc:minUtc` strictly after `nowMs`, as ISO UTC. */
+function nextUtcClockIso(nowMs: number, hourUtc: number, minUtc: number): string {
+  const d = new Date(nowMs);
+  const candidate = Date.UTC(
+    d.getUTCFullYear(),
+    d.getUTCMonth(),
+    d.getUTCDate(),
+    hourUtc,
+    minUtc,
+    0,
+    0,
+  );
+  return new Date(candidate > nowMs ? candidate : candidate + 86_400_000).toISOString();
 }
