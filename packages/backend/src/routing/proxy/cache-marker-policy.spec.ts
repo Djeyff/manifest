@@ -95,6 +95,32 @@ describe('stripCacheControlMarkers', () => {
     const plain = { messages: [{ role: 'user', content: 'hi' }] };
     expect(stripCacheControlMarkers(plain)).toEqual(plain);
   });
+
+  it('strips markers from native Responses input items and top-level cache_control', () => {
+    const responsesBody = {
+      cache_control: EPHEMERAL,
+      input: [
+        {
+          type: 'message',
+          role: 'user',
+          cache_control: EPHEMERAL,
+          content: [{ type: 'input_text', text: 'hello', cache_control: EPHEMERAL }],
+        },
+      ],
+      tools: [{ type: 'function', name: 'lookup', cache_control: EPHEMERAL }],
+    };
+    const stripped = stripCacheControlMarkers(responsesBody);
+    expect(countCacheControlMarkers(stripped)).toBe(0);
+    expect(stripped.cache_control).toBeUndefined();
+    expect(stripped.input).toEqual([
+      {
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: 'hello' }],
+      },
+    ]);
+    expect(stripped.tools).toEqual([{ type: 'function', name: 'lookup' }]);
+  });
 });
 
 describe('countCacheControlMarkers', () => {

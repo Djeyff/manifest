@@ -93,13 +93,23 @@ export class CodexSessionAffinity {
    * Resolve affinity headers for an outgoing Codex-backend request and inject
    * a request-local `prompt_cache_key` into `requestBody` when the caller sent none.
    */
-  prepare(apiKey: string, requestBody: Record<string, unknown>): CodexAffinityRequest {
+  prepare(
+    apiKey: string,
+    requestBody: Record<string, unknown>,
+    model?: string,
+  ): CodexAffinityRequest {
     const callerKey = requestBody.prompt_cache_key;
     const cacheKey =
       typeof callerKey === 'string' && callerKey && callerKey.length <= MAX_CACHE_KEY_LEN
         ? callerKey
         : null;
-    const storeKey = cacheKey ? `${apiKey}\u0000${cacheKey}` : undefined;
+    const resolvedModel =
+      typeof model === 'string' && model
+        ? model
+        : typeof requestBody.model === 'string' && requestBody.model
+          ? requestBody.model
+          : '';
+    const storeKey = cacheKey ? `${apiKey}\u0000${resolvedModel}\u0000${cacheKey}` : undefined;
     const session = storeKey
       ? this.getOrCreateSession(storeKey, cacheKey)
       : this.createSession(null);

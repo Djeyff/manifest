@@ -107,13 +107,18 @@ function stripTool(tool: unknown): unknown {
 
 /**
  * Returns a copy of the body with every `cache_control` marker removed from
- * message content parts, message objects, tool-call payloads and the tools
- * array. The input body is never mutated. Nothing else in the body changes.
+ * message/input content parts, message/input objects, tool-call payloads and
+ * the tools array. The input body is never mutated. Nothing else in the body
+ * changes.
  */
 export function stripCacheControlMarkers(body: Record<string, unknown>): Record<string, unknown> {
   const next: Record<string, unknown> = { ...body };
+  if ('cache_control' in next) delete next.cache_control;
   if (Array.isArray(body.messages)) {
     next.messages = (body.messages as unknown[]).map((message) => stripMessage(message));
+  }
+  if (Array.isArray(body.input)) {
+    next.input = (body.input as unknown[]).map((item) => stripMessage(item));
   }
   if (Array.isArray(body.tools)) {
     next.tools = (body.tools as unknown[]).map((tool) => stripTool(tool));
@@ -134,7 +139,9 @@ export function countCacheControlMarkers(body: Record<string, unknown>): number 
     if ('cache_control' in record) count += 1;
     Object.values(record).forEach(walk);
   };
+  if ('cache_control' in body) count += 1;
   walk(body.messages);
+  walk(body.input);
   walk(body.tools);
   return count;
 }

@@ -890,6 +890,13 @@ export class ProviderClient {
         endpointKey === 'copilot-responses' ||
         endpointKey === 'xai-responses' ||
         endpoint.acceptsMaxOutputTokens;
+      // Responses endpoints (including ChatGPT Codex) reject Anthropic-style
+      // `cache_control` breakpoints on `input[N].content[M]` parts and tools,
+      // so strip them before translating either native Responses or Chat
+      // Completions payloads.
+      const sanitizedChatGptSource = stripCacheControlMarkers(
+        ctx.apiMode === 'responses' ? body : requestSource,
+      );
       const requestBody =
         ctx.apiMode === 'responses'
           ? // ChatGPT subscription tokens hit the Codex Responses backend, which
@@ -897,7 +904,7 @@ export class ProviderClient {
             // when Manifest returns a non-streaming JSON response to the caller.
             // It also rejects sampling/metadata/cache fields the OpenAI SDK
             // routinely sends, so we drop those before forwarding.
-            toNativeResponsesRequest(body, bareModel, {
+            toNativeResponsesRequest(sanitizedChatGptSource, bareModel, {
               defaultInstructions: endpointKey === 'openai-subscription',
               inputList: endpointKey === 'openai-subscription',
               forceStream: endpointKey === 'openai-subscription',
@@ -906,7 +913,7 @@ export class ProviderClient {
               mapMaxOutputTokens,
               savedRequestParams: ctx.savedRequestParams,
             })
-          : toResponsesRequest(requestSource, bareModel, {
+          : toResponsesRequest(sanitizedChatGptSource, bareModel, {
               // The subscription backend only serves SSE. Manifest buffers it
               // for non-streaming callers in handleNonStreamResponse.
               stream:
