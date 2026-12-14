@@ -884,12 +884,13 @@ export class PublicQuotaService {
       const todayUsedPct = round(Math.min(basePct, (counter.today / weeklyTarget) * 100), 2);
       const todayLeftPctPts = round(Math.max(0, basePct - todayUsedPct), 2);
       const leftTodayPct = basePct > 0 ? round((todayLeftPctPts / basePct) * 100, 2) : 0;
-      const dayResetsAt = nextUtcClockIso(nowMs, 10, 5);
-      // Next Monday 10:05Z for weekly rolling window anchor
+      // Antigravity/Gemini counter resets at owner midnight (America/Santo_Domingo = 04:00Z)
+      const dayResetsAt = nextUtcClockIso(nowMs, 4, 0);
+      // Next Monday 04:00Z (12:00 AM SDQ) for weekly rolling window anchor
       const d = new Date(nowMs);
       const daysToMon = (8 - d.getUTCDay()) % 7 || 7;
       const weeklyResetsAt = new Date(
-        Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + daysToMon, 10, 5, 0, 0),
+        Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + daysToMon, 4, 0, 0, 0),
       ).toISOString();
 
       return {
