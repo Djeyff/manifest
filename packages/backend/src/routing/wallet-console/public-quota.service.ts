@@ -573,7 +573,7 @@ export class PublicQuotaService {
         continue;
       }
       if (name === 'GEMINI') {
-        cards.push(this.geminiCard(nowMs));
+        cards.push(this.geminiCard(nowMs, ration));
         continue;
       }
       if (name === 'ALIBABA') {
@@ -997,7 +997,7 @@ export class PublicQuotaService {
     };
   }
 
-  private geminiCard(nowMs: number): PublicQuotaWalletV2 {
+  private geminiCard(nowMs: number, ration?: RationState): PublicQuotaWalletV2 {
     const counter = readGeminiCounter(nowMs);
     const isAntigravity = Boolean(counter.available && counter.note?.includes('Antigravity'));
 
@@ -1012,18 +1012,7 @@ export class PublicQuotaService {
       );
       const weeklyUsedPct = round(Math.min(100, (counter.week / weeklyTarget) * 100), 2);
       const weeklyLeftPct = round(Math.max(0, 100 - weeklyUsedPct), 2);
-      const dailySlicePct = round((dailyTarget / weeklyTarget) * 100, 2); // 14.29%
-      // Align with owner-v4.2 70/30 weekly split: 10.0% base + 4.29% locked reserve = 14.29%/day.
-      const basePct = round(Math.min(dailySlicePct, 10.0), 2);
-      const dailyReservePct = round(Math.max(0, dailySlicePct - basePct), 2); // 4.29%
-      // Never clamp todayUsedPct at basePct — overspend must be visible honestly.
-      const todayUsedPct = round((counter.today / weeklyTarget) * 100, 2);
-      const todayLeftPctPts = round(Math.max(0, basePct - todayUsedPct), 2);
-      const leftTodayPct = basePct > 0 ? round((todayLeftPctPts / basePct) * 100, 2) : 0;
-      const availReservePct = round(
-        Math.min(dailyReservePct, Math.max(0, dailySlicePct - todayUsedPct)),
-        2,
-      );
+
       // Real Google AI / Antigravity weekly refresh anchor:
       // Owner verified 2d 8h left at 2026-12-14T19:18Z -> 2026-12-17T03:18:00Z
       // (Wed Dec 16 · 11:18 PM AST), repeating every 7 days.
@@ -1038,15 +1027,56 @@ export class PublicQuotaService {
       const weeklyResetsAt = new Date(weeklyResetMs).toISOString();
       const dayResetsAt = nextAnchorClockIso(nowMs, weeklyResetsAt, 3, 18);
 
+      // Identical weekly chained-rollover math to OpenAI:
+      //   10.0% daily base + 4.29% (100/7 - 10) same-day reserve = 14.2857%/day.
+      //   Reserve is locked ONLY for the same day; unused base AND unused past reserves
+      //   automatically roll over into next day's allowance (floorWithReserve protects futureDays only).
+      const WEEKLY_DAYS = 7;
+      const DAILY_SLICE_PCT = 100 / WEEKLY_DAYS;
+      const basePct = 10.0;
+      const futureDays =
+        weeklyResetMs > nowMs
+          ? Math.min(WEEKLY_DAYS - 1, Math.max(0, Math.floor((weeklyResetMs - nowMs) / 86_400_000)))
+          : 0;
+      const dailyReserveExact = futureDays === 0 ? 0 : Math.max(0, DAILY_SLICE_PCT - basePct);
+      const todayUsedPct = round((counter.today / weeklyTarget) * 100, 2);
+      const floorWithReserve = futureDays * DAILY_SLICE_PCT;
+      const availReserveExact = Math.min(
+        dailyReserveExact,
+        Math.max(0, weeklyLeftPct - floorWithReserve),
+      );
+      const availReservePct = round(availReserveExact, 2);
+
+      const govDecision = ration?.accounts?.['gemini']?.decision ?? null;
+      const govReserveUnlocked = govDecision ? decNum(govDecision.reserve_unlocked_pct) : null;
+      const isReserveUnlocked =
+        (govReserveUnlocked !== null && govReserveUnlocked > 0) ||
+        process.env.GEMINI_RESERVE_UNLOCKED === '1';
+      const reserveUnlockable = isReserveUnlocked ? availReservePct : 0;
+      const reserveLocked = isReserveUnlocked ? 0 : availReservePct;
+      const effectiveFloor = floorWithReserve + (isReserveUnlocked ? 0 : availReserveExact);
+
+      const dayStartLeftPct = Math.min(100, weeklyLeftPct + todayUsedPct);
+      const todayLeftPctPts = round(Math.max(0, weeklyLeftPct - effectiveFloor), 2);
+      const todayAllocation = round(
+        Math.max(todayLeftPctPts, Math.max(0, dayStartLeftPct - effectiveFloor)),
+        2,
+      );
+      const rolloverPct = round(Math.max(0, todayAllocation - basePct - reserveUnlockable), 2);
+      const leftTodayPct =
+        todayAllocation > 0
+          ? round(Math.min(100, Math.max(0, (todayLeftPctPts / todayAllocation) * 100)), 2)
+          : 0;
+
       return {
         name: 'GEMINI',
         plan_name: 'Google AI / Antigravity',
         source: 'google-ai-pro',
         used_today_pct: todayUsedPct,
-        allowed_today_pct: basePct,
+        allowed_today_pct: todayAllocation,
         base_pct: basePct,
-        reserve_today_pct: 0,
-        rollover_pct: 0,
+        reserve_today_pct: reserveUnlockable,
+        rollover_pct: rolloverPct,
         day_resets_at: dayResetsAt,
         five_h_used_pct: round(
           Math.min(100, (counter.five_h / Math.max(1, dailyTarget * 0.6)) * 100),
@@ -1069,14 +1099,14 @@ export class PublicQuotaService {
         published: true,
         left_overall_pct: weeklyLeftPct,
         left_overall: weeklyLeftPct,
-        today_allocation: basePct,
+        today_allocation: todayAllocation,
         today_used: todayUsedPct,
         today_left: todayLeftPctPts,
         left_today: todayLeftPctPts,
         left_today_pct: leftTodayPct,
         allocation_unit: 'percent',
-        reserve_locked: availReservePct,
-        reserve_unlockable: 0,
+        reserve_locked: reserveLocked,
+        reserve_unlockable: reserveUnlockable,
         state: 'running',
         state_code: 'running',
         unlocks_at: dayResetsAt,
@@ -1207,47 +1237,32 @@ export class PublicQuotaService {
       mirroredLeftTodayPct = govLeftTodayPct;
     } else if (fresh && state && todayAllocation === null && leftOverall !== null) {
       allocationUnit = 'percent';
-      // 30-day monthly chained allowance (exact Owner-v4.2 model):
-      //   daily_slice = 100% / 30 = 3.3333%/day (2.50% base + 0.83% daily reserve).
+      // 30-day monthly chained allowance (Owner Standing Order 2026-12-21):
+      //   daily_slice = 100% / 30 = 3.3333%/day (3.33% base, NO reserve).
       //   future_days = floor((reset_at - now) / 24h) full days remaining after today.
-      //   day_number  = 30 - future_days (e.g. 20d 23h left => future_days = 20 => Day 10).
-      //   floor_with_reserve = future_days * 3.3333% (e.g. Day 10 => 66.67% floor, 33.33% max spend).
-      //   floor_base = floor_with_reserve + today_reserve (0.83% locked on Days 1..29; 0% on Day 30).
-      //   day_start_left = left_overall + used_today_pct (unused prior days chain forward!).
+      //   effective_floor = future_days * 3.3333% (e.g. Day 10 => 66.67% floor, Day 17 => 43.33% floor).
+      //   day_start_left = left_overall + used_today_pct (unused prior days roll over 100% to next day!).
       const MONTH_DAYS = 30;
       const DAILY_SLICE_PCT = 100 / MONTH_DAYS; // 3.333333...%
-      const DAILY_BASE_PCT = round(DAILY_SLICE_PCT * 0.75, 2); // 2.50%
+      const DAILY_BASE_PCT = round(DAILY_SLICE_PCT, 2); // 3.33%
       const resetMs = state.reset_at ? Date.parse(state.reset_at) : NaN;
       const futureDays =
         Number.isFinite(resetMs) && resetMs > nowMs
           ? Math.min(MONTH_DAYS - 1, Math.max(0, Math.floor((resetMs - nowMs) / 86_400_000)))
           : 20;
-      const dailyReservePct =
-        futureDays === 0 ? 0 : round(Math.max(0, DAILY_SLICE_PCT - DAILY_BASE_PCT), 2); // 0.83% on days 1..29, 0% on day 30
       const usedTodayPct =
         state.used_today !== null && state.credits_total !== null && state.credits_total > 0
           ? round((state.used_today / state.credits_total) * 100, 2)
           : 0;
       const dayStartLeftPct = Math.min(100, leftOverall + usedTodayPct);
-      const floorWithReserve = futureDays * DAILY_SLICE_PCT;
-      const availReserve = round(
-        Math.min(dailyReservePct, Math.max(0, leftOverall - floorWithReserve)),
-        2,
-      );
-      const isReserveUnlocked =
-        (reserveUnlockable !== null && reserveUnlockable > 0) ||
-        process.env.ALIBABA_RESERVE_UNLOCKED === '1';
-      if (reserveUnlockable === null) reserveUnlockable = isReserveUnlocked ? availReserve : 0;
-      if (reserveLocked === null) reserveLocked = isReserveUnlocked ? 0 : availReserve;
-      const effectiveFloor = floorWithReserve + (reserveLocked ?? 0);
+      const effectiveFloor = futureDays * DAILY_SLICE_PCT;
 
+      reserveUnlockable = 0;
+      reserveLocked = 0;
       basePct = DAILY_BASE_PCT;
       todayAllocation = round(Math.max(0, dayStartLeftPct - effectiveFloor), 2);
       todayUsed = usedTodayPct;
-      rolloverPct = round(
-        Math.max(0, todayAllocation - DAILY_BASE_PCT - (reserveUnlockable ?? 0)),
-        2,
-      );
+      rolloverPct = round(Math.max(0, todayAllocation - DAILY_BASE_PCT), 2);
     }
 
     const todayLeft =

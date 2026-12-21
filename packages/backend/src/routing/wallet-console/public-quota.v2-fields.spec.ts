@@ -504,8 +504,9 @@ describe('public quota RET-1008-A (ALIBABA card + day trio, readings only)', () 
     // locked stays null and the unlockable falls back to the formula strip.
     expect(byName.MAIN.reserve_locked).toBeNull();
     expect(byName.MAIN.reserve_unlockable).toBe(4.285714);
-    // ALIBABA derives daily base allowance + 25% LOCKED reserve cushion by default.
-    expect(byName.ALIBABA.reserve_locked).toBeGreaterThan(0);
+    // ALIBABA derives 3.33%/day allowance with NO reserve (unused rolls over).
+    expect(byName.ALIBABA.base_pct).toBe(3.33);
+    expect(byName.ALIBABA.reserve_locked).toBe(0);
     expect(byName.ALIBABA.reserve_unlockable).toBe(0);
     expect(byName.ALIBABA.left_today_pct).toBeGreaterThan(0);
   });
@@ -623,11 +624,11 @@ describe('public quota RET-1008-A (ALIBABA card + day trio, readings only)', () 
     }
   });
 
-  it('ALIBABA Day 10 of 30 chained math: 20d 23h left => 66.67% floor w/ reserve, 67.50% base floor, chains prior underspend', async () => {
+  it('ALIBABA Day 10 of 30 chained math: 20d 23h left => 66.67% floor, 3.33%/day no reserve, chains prior underspend', async () => {
     // 20d 23h after NOW (2026-11-23T10:30:00Z) => 2026-12-14T09:30:00Z => futureDays = 20 (Day 10 of 30).
     // Monthly left = 69.53%, used_today = 12232 / 200000 = 6.12% => day_start_left = 75.65%.
-    // Floor w/ reserve = 20 * 3.3333% = 66.67%; locked reserve = 0.83%; base floor = 67.50%.
-    // Today base allocation = 75.65 - 67.50 = 8.15%; today left = 8.15 - 6.12 = 2.03% (24.91% of today left!).
+    // Floor = 20 * 3.3333% = 66.67% (no reserve!).
+    // Today allocation = 75.65 - 66.67 = 8.98% (3.33% base + 5.65% rollover); today left = 8.98 - 6.12 = 2.86% (31.85% left!).
     process.env.MANIFEST_ALIBABA_CREDITS_FILE = writeMeterFile({
       stale: false,
       error: null,
@@ -641,13 +642,13 @@ describe('public quota RET-1008-A (ALIBABA card + day trio, readings only)', () 
     const feed = await freshFeed();
     const ali = feed.wallets_v2.find((c) => c.name === 'ALIBABA')!;
     expect(ali.allocation_unit).toBe('percent');
-    expect(ali.base_pct).toBe(2.5);
-    expect(ali.reserve_locked).toBe(0.83);
+    expect(ali.base_pct).toBe(3.33);
+    expect(ali.reserve_locked).toBe(0);
     expect(ali.reserve_unlockable).toBe(0);
-    expect(ali.today_allocation).toBeCloseTo(8.15, 1);
+    expect(ali.today_allocation).toBeCloseTo(8.98, 1);
     expect(ali.today_used).toBeCloseTo(6.12, 1);
-    expect(ali.today_left).toBeCloseTo(2.03, 1);
-    expect(ali.left_today_pct).toBeCloseTo(24.91, 0);
+    expect(ali.today_left).toBeCloseTo(2.86, 1);
+    expect(ali.left_today_pct).toBeCloseTo(31.85, 0);
     expect(ali.rollover_pct).toBeCloseTo(5.65, 1);
   });
 
@@ -785,9 +786,52 @@ describe('public quota RET-1008-A (ALIBABA card + day trio, readings only)', () 
         Date.parse(gem.weekly_resets_at!) - Date.parse('2026-12-14T19:18:00.000Z');
       const futureDays = Math.floor(remainingMs / 86_400_000);
       expect(futureDays).toBe(2); // Day 5/7 (2d 8h left)
+      expect(gem.base_pct).toBe(10);
+      expect(gem.reserve_locked).toBe(4.29);
+      expect(gem.rollover_pct).toBeGreaterThan(0);
+      expect(gem.today_left).toBeGreaterThan(0);
     } finally {
       if (prevGeminiDir === undefined) delete process.env.MANIFEST_GEMINI_LEDGER_DIR;
       else process.env.MANIFEST_GEMINI_LEDGER_DIR = prevGeminiDir;
+    }
+  });
+
+  it('GEMINI Day 5/7 (~40.87% weekly left, 14.49% used today) rolls over prior unused base+reserves instead of clamping to 0%', async () => {
+    writeFileSync(
+      join(rationDir, 'antigravity-usage.json'),
+      JSON.stringify({
+        today: 833,
+        five_h: 395,
+        week: 3400,
+        last_run_at: '2026-12-21T16:24:09.000Z',
+      }),
+    );
+    const prevGeminiDir = process.env.MANIFEST_GEMINI_LEDGER_DIR;
+    const prevWeeklyTarget = process.env.GEMINI_WEEKLY_TARGET_TURNS;
+    const prevDailyTarget = process.env.GEMINI_DAILY_TARGET_TURNS;
+    process.env.MANIFEST_GEMINI_LEDGER_DIR = rationDir;
+    process.env.GEMINI_WEEKLY_TARGET_TURNS = '5750';
+    process.env.GEMINI_DAILY_TARGET_TURNS = '821';
+    jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-21T16:45:00.000Z'));
+    try {
+      const feed = await freshFeed();
+      const gem = feed.wallets_v2.find((c) => c.name === 'GEMINI')!;
+      expect(gem.weekly_pct_left).toBe(40.87);
+      expect(gem.base_pct).toBe(10);
+      expect(gem.reserve_locked).toBe(4.29);
+      expect(gem.reserve_unlockable).toBe(0);
+      expect(gem.today_allocation).toBeCloseTo(22.5, 1);
+      expect(gem.rollover_pct).toBeCloseTo(12.5, 1);
+      expect(gem.today_used).toBe(14.49);
+      expect(gem.today_left).toBeCloseTo(8.01, 1);
+      expect(gem.left_today_pct).toBeCloseTo(35.6, 1);
+    } finally {
+      if (prevGeminiDir === undefined) delete process.env.MANIFEST_GEMINI_LEDGER_DIR;
+      else process.env.MANIFEST_GEMINI_LEDGER_DIR = prevGeminiDir;
+      if (prevWeeklyTarget === undefined) delete process.env.GEMINI_WEEKLY_TARGET_TURNS;
+      else process.env.GEMINI_WEEKLY_TARGET_TURNS = prevWeeklyTarget;
+      if (prevDailyTarget === undefined) delete process.env.GEMINI_DAILY_TARGET_TURNS;
+      else process.env.GEMINI_DAILY_TARGET_TURNS = prevDailyTarget;
     }
   });
 });
