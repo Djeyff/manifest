@@ -163,11 +163,13 @@ export const WALLET_OVERRIDE_SWITCHES = [
   'exempt_curfew',
   'exempt_daily_quota',
   'ignore_5h_pace',
+  'priority_fast_mode',
 ] as const;
 
 export type WalletOverrideSwitchKey = (typeof WALLET_OVERRIDE_SWITCHES)[number];
 
-export type WalletOverrideExpiryMode = 'manual' | 'next_curfew' | 'until_timestamp';
+export type WalletOverrideExpiryMode =
+  'manual' | 'next_curfew' | 'until_timestamp' | 'until_daily_reset' | 'until_weekly_reset';
 
 export interface WalletOverrideView {
   wallet_id: string;
@@ -426,6 +428,7 @@ export function overrideSwitchLabel(switchKey: WalletOverrideSwitchKey): string 
   if (switchKey === 'release_reserve') return "Release today's reserve";
   if (switchKey === 'exempt_curfew') return 'Exempt from curfew';
   if (switchKey === 'exempt_daily_quota') return 'Exempt from daily quota';
+  if (switchKey === 'priority_fast_mode') return '⚡ Priority Fast Mode';
   return 'Ignore 5-hour pace';
 }
 
@@ -444,9 +447,10 @@ export function formatOverrideExpiry(
     hour: 'numeric',
     minute: '2-digit',
   }).format(d);
-  return expiryMode === 'next_curfew'
-    ? `until next curfew (${formatted} AST)`
-    : `until ${formatted} AST`;
+  if (expiryMode === 'next_curfew') return `until curfew (${formatted} AST)`;
+  if (expiryMode === 'until_daily_reset') return `until daily reset (${formatted} AST)`;
+  if (expiryMode === 'until_weekly_reset') return `until weekly reset (${formatted} AST)`;
+  return `until ${formatted} AST`;
 }
 
 /**

@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
+import { readFileSync, renameSync, writeFileSync } from 'fs';
 import { Wallet } from '../../entities/wallet.entity';
 import {
   WALLET_OVERRIDE_EXPIRY_MODES,
@@ -20,6 +21,79 @@ export const OVERRIDE_MAX_HORIZON_MS = 30 * 24 * 60 * 60 * 1000;
 /** Overnight curfew start in UTC: 00:30 America/Santo_Domingo (AST = UTC-4, no DST) = 04:30 UTC. */
 export const CURFEW_START_HOUR_UTC = 4;
 export const CURFEW_START_MINUTE_UTC = 30;
+
+export interface ActiveWalletOverrideFlags {
+  release_reserve: boolean;
+  exempt_daily_quota: boolean;
+  exempt_curfew: boolean;
+  ignore_5h_pace: boolean;
+  priority_fast_mode: {
+    active: boolean;
+    expiry_mode: string;
+    expires_at: string | null;
+  };
+}
+
+export interface ActiveOverridesSnapshot {
+  updated_at: string;
+  active_overrides: {
+    openai: ActiveWalletOverrideFlags;
+    alibaba: ActiveWalletOverrideFlags;
+  };
+  factory_priority_fast: {
+    active: boolean;
+    expiry_mode: string;
+    expires_at: string | null;
+  };
+}
+
+function emptyFlags(): ActiveWalletOverrideFlags {
+  return {
+    release_reserve: false,
+    exempt_daily_quota: false,
+    exempt_curfew: false,
+    ignore_5h_pace: false,
+    priority_fast_mode: { active: false, expiry_mode: 'manual', expires_at: null },
+  };
+}
+
+function cockpitOverridesMirrorPath(): string {
+  return (
+    process.env.MANIFEST_COCKPIT_OVERRIDES_FILE ??
+    '/data/request-recordings/cockpit-overrides-v2.json'
+  );
+}
+
+function readResetFromGovernor(
+  walletKey: 'openai' | 'alibaba',
+  kind: 'daily' | 'weekly',
+  nowMs: number,
+): string | null {
+  const candidates = [
+    process.env.MANIFEST_WALLET_GOVERNOR_FILE ?? '/data/request-recordings/wallet-governor.json',
+    '/opt/data/shared/state/wallet-governor.json',
+  ];
+  for (const p of candidates) {
+    try {
+      const doc = JSON.parse(readFileSync(p, 'utf8')) as Record<string, unknown>;
+      const wallets = doc.wallets as Record<string, Record<string, unknown>> | undefined;
+      const w = wallets?.[walletKey];
+      if (!w) continue;
+      const daily = w.daily as Record<string, unknown> | undefined;
+      const raw =
+        kind === 'daily'
+          ? (daily?.day_resets_at ?? w.next_day_flip_at)
+          : (w.weekly_reset_at ?? w.reset_at);
+      if (typeof raw === 'string') {
+        const ms = Date.parse(raw);
+        if (Number.isFinite(ms) && ms > nowMs) return new Date(ms).toISOString();
+      }
+    } catch {
+      // ignore missing/unreadable candidate
+    }
+  }
+  return null;
+}
 
 export interface WalletOverrideSnapshot {
   enabled: boolean;
@@ -346,6 +420,26 @@ export class WalletOverridesService {
 
       if (expiryMode === 'next_curfew') {
         expiresAt = computeNextCurfewIso(now);
+      } else if (expiryMode === 'until_daily_reset' || expiryMode === 'until_weekly_reset') {
+        const walletHay = `${wallet.id} ${wallet.name}`.toLowerCase();
+        const walletKey: 'openai' | 'alibaba' =
+          walletHay.includes('alibaba') || walletHay.includes('qwen') ? 'alibaba' : 'openai';
+        if (typeof input.expires_at === 'string' && input.expires_at.trim()) {
+          const parsedMs = Date.parse(input.expires_at);
+          if (
+            Number.isFinite(parsedMs) &&
+            parsedMs > nowMs &&
+            parsedMs - nowMs <= OVERRIDE_MAX_HORIZON_MS
+          ) {
+            expiresAt = new Date(parsedMs).toISOString();
+          }
+        }
+        if (!expiresAt) {
+          const kind = expiryMode === 'until_daily_reset' ? 'daily' : 'weekly';
+          expiresAt =
+            readResetFromGovernor(walletKey, kind, nowMs) ??
+            new Date(nowMs + (kind === 'daily' ? 24 : 7 * 24) * 3600_000).toISOString();
+        }
       } else if (expiryMode === 'until_timestamp') {
         if (typeof input.expires_at !== 'string' || !input.expires_at.trim()) {
           throw new BadRequestException(
@@ -452,6 +546,7 @@ export class WalletOverridesService {
       created_at: nowIso,
     });
     await this.auditRepo.save(audit);
+    await this.mirrorActiveOverrides(nowMs);
 
     // When owner enables `release_reserve` or `exempt_daily_quota`, immediately
     // release any governor-parked provider keys for this wallet (best-effort so
@@ -584,6 +679,7 @@ export class WalletOverridesService {
       created_at: nowIso,
     });
     await this.auditRepo.save(audit);
+    await this.mirrorActiveOverrides(nowMs);
 
     return {
       reverted: true,
@@ -593,5 +689,73 @@ export class WalletOverridesService {
       audit_id: undoAuditId,
       ruling,
     };
+  }
+
+  /**
+   * Read active non-expired overrides across wallets (no owner assertion; safe for
+   * internal PublicQuotaService / proxy / governor mirror consumption).
+   */
+  async getActiveOverridesSnapshot(nowMs: number = Date.now()): Promise<ActiveOverridesSnapshot> {
+    const out: ActiveOverridesSnapshot = {
+      updated_at: new Date(nowMs).toISOString(),
+      active_overrides: {
+        openai: emptyFlags(),
+        alibaba: emptyFlags(),
+      },
+      factory_priority_fast: {
+        active: false,
+        expiry_mode: 'manual',
+        expires_at: null,
+      },
+    };
+    try {
+      const rows = await this.overrideRepo.find({ where: { enabled: true } });
+      for (const row of rows) {
+        const expIso = normalizeIso(row.expires_at);
+        const expMs = expIso ? Date.parse(expIso) : null;
+        if (expMs !== null && (!Number.isFinite(expMs) || expMs <= nowMs)) {
+          continue;
+        }
+        const hay = `${row.wallet_id ?? ''} ${row.wallet_name ?? ''}`.toLowerCase();
+        const key: 'openai' | 'alibaba' | null =
+          hay.includes('openai') || hay.includes('codex')
+            ? 'openai'
+            : hay.includes('alibaba') || hay.includes('qwen')
+              ? 'alibaba'
+              : null;
+        if (row.switch_key === 'priority_fast_mode') {
+          const fastObj = {
+            active: true,
+            expiry_mode: row.expiry_mode || 'until_timestamp',
+            expires_at: expIso,
+          };
+          out.factory_priority_fast = fastObj;
+          if (key) out.active_overrides[key].priority_fast_mode = fastObj;
+          continue;
+        }
+        if (!key) continue;
+        if (row.switch_key === 'release_reserve') out.active_overrides[key].release_reserve = true;
+        else if (row.switch_key === 'exempt_daily_quota')
+          out.active_overrides[key].exempt_daily_quota = true;
+        else if (row.switch_key === 'exempt_curfew') out.active_overrides[key].exempt_curfew = true;
+        else if (row.switch_key === 'ignore_5h_pace')
+          out.active_overrides[key].ignore_5h_pace = true;
+      }
+    } catch {
+      // fail-closed: return empty active overrides if DB query fails
+    }
+    return out;
+  }
+
+  private async mirrorActiveOverrides(nowMs: number): Promise<void> {
+    try {
+      const snap = await this.getActiveOverridesSnapshot(nowMs);
+      const target = cockpitOverridesMirrorPath();
+      const tmp = `${target}.tmp`;
+      writeFileSync(tmp, JSON.stringify(snap, null, 2));
+      renameSync(tmp, target);
+    } catch {
+      // Non-fatal in unit tests or read-only volumes
+    }
   }
 }

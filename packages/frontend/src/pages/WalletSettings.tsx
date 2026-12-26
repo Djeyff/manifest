@@ -92,7 +92,8 @@ const OVERRIDE_SWITCH_META: Record<
   },
   exempt_daily_quota: {
     title: 'Exempt from daily quota',
-    description: 'Remove the daily ration cap for this wallet (5-hour window pace still holds).',
+    description:
+      'Remove the daily ration cap for this wallet so you can burn from the full remaining pool immediately.',
   },
   ignore_5h_pace: {
     title: 'Ignore 5-hour pace',
@@ -100,7 +101,37 @@ const OVERRIDE_SWITCH_META: Record<
     caution:
       'Caution: ignoring 5-hour pace can burn the 5-hour window down to the provider hard limit and trigger rate-limit stops.',
   },
+  priority_fast_mode: {
+    title: '⚡ Priority Fast Mode',
+    description:
+      'Inject service_tier: "priority" on all outgoing OpenAI requests across the entire factory until expiry.',
+  },
 };
+
+function walletHas5hWindow(w: WalletListItem): boolean {
+  const hay = `${w.id} ${w.name}`.toLowerCase();
+  if (
+    hay.includes('openai') ||
+    hay.includes('codex') ||
+    hay.includes('alibaba') ||
+    hay.includes('qwen') ||
+    hay.includes('gemini') ||
+    hay.includes('antigravity')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function visibleSwitchesForWallet(w: WalletListItem): WalletOverrideSwitchKey[] {
+  const hay = `${w.id} ${w.name}`.toLowerCase();
+  const isOpenAi = hay.includes('openai') || hay.includes('codex');
+  return WALLET_OVERRIDE_SWITCHES.filter((key) => {
+    if (key === 'ignore_5h_pace' && !walletHas5hWindow(w)) return false;
+    if (key === 'priority_fast_mode' && !isOpenAi) return false;
+    return true;
+  });
+}
 
 function isRetiredWallet(w: WalletListItem): boolean {
   const hay = `${w.id} ${w.name}`.toLowerCase();
@@ -918,7 +949,7 @@ export default function WalletSettings() {
                                 </span>
                               </div>
                               <div class="ws-switches-grid">
-                                <For each={WALLET_OVERRIDE_SWITCHES}>
+                                <For each={visibleSwitchesForWallet(entry.wallet)}>
                                   {(switchKey) => {
                                     const walletGroup = () =>
                                       data().overrides?.wallets.find(

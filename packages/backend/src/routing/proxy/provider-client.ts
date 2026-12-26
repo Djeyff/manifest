@@ -1,4 +1,5 @@
 import { createHash } from 'crypto';
+import { readFileSync } from 'fs';
 import { HttpStatus, Injectable, Logger, Optional } from '@nestjs/common';
 import { OPENAI_RESPONSES_ONLY_RE, stripVendorPrefix } from '../../common/constants/openai-models';
 import { XAI_RESPONSES_ONLY_RE } from '../../common/constants/xai-models';
@@ -149,6 +150,39 @@ const PROVIDER_TIMEOUT_MS =
 const QWEN_TOKEN_PLAN_RESPONSES_RE = /^qwen3\.7-max$/i;
 const COPILOT_CHAT_COMPLETIONS_ENDPOINT = '/chat/completions';
 const COPILOT_RESPONSES_ENDPOINTS = new Set(['/responses', 'ws:/responses']);
+
+const FAST_MODE_CACHE_TTL_MS = 2_000;
+let fastModeCache: { checkedAt: number; active: boolean } = { checkedAt: 0, active: false };
+
+export function isFactoryPriorityFastActive(nowMs: number = Date.now()): boolean {
+  if (nowMs - fastModeCache.checkedAt < FAST_MODE_CACHE_TTL_MS) {
+    return fastModeCache.active;
+  }
+  let active = false;
+  const files = [
+    process.env.MANIFEST_COCKPIT_OVERRIDES_FILE ??
+      '/data/request-recordings/cockpit-overrides-v2.json',
+    process.env.MANIFEST_WALLET_GOVERNOR_FILE ?? '/data/request-recordings/wallet-governor.json',
+    '/opt/data/shared/state/wallet-governor.json',
+  ];
+  for (const file of files) {
+    try {
+      const doc = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+      const fp = doc.factory_priority_fast as Record<string, unknown> | undefined;
+      if (fp && fp.active === true) {
+        const exp = typeof fp.expires_at === 'string' ? Date.parse(fp.expires_at) : NaN;
+        if (!fp.expires_at || (Number.isFinite(exp) && exp > nowMs)) {
+          active = true;
+          break;
+        }
+      }
+    } catch {
+      // ignore missing/unreadable state files
+    }
+  }
+  fastModeCache = { checkedAt: nowMs, active };
+  return active;
+}
 
 /**
  * Narrower than `isAnthropicHost` on purpose, and the two are meant to
@@ -941,9 +975,14 @@ export class ProviderClient {
               mapReasoningEffort: mapReasoningSummary,
               hoistInstructionsToDeveloperInput,
             });
-      // Codex accepts an explicit Fast mode request on subscription attempts.
-      if (endpointKey === 'openai-subscription' && requestSource.service_tier === 'priority') {
-        requestBody.service_tier = 'priority';
+      // Codex & OpenAI Responses accept explicit or whole-factory Priority Fast Mode.
+      // Strip service_tier on any non-OpenAI Responses hop.
+      if (endpointKey === 'openai-subscription' || endpointKey === 'openai-responses') {
+        if (requestSource.service_tier === 'priority' || isFactoryPriorityFastActive()) {
+          requestBody.service_tier = 'priority';
+        }
+      } else {
+        delete requestBody.service_tier;
       }
       if (endpointKey === 'xai-responses' || endpoint.acceptsPromptCacheKey) {
         applyHashedPromptCacheKey(requestBody, ctx.providerCacheKey);
@@ -1033,8 +1072,11 @@ export class ProviderClient {
           : {};
       sanitized.stream_options = { ...existing, include_usage: true };
     }
-    const requestBody = { ...sanitized, model: bareModel, stream };
+    const requestBody: Record<string, unknown> = { ...sanitized, model: bareModel, stream };
     if (endpointKey === 'openai') {
+      if (requestSource.service_tier === 'priority' || isFactoryPriorityFastActive()) {
+        requestBody.service_tier = 'priority';
+      }
       if (ctx.apiMode === 'messages') {
         applyAnthropicUserIdForOpenAi(requestBody);
         applyAnthropicThinkingForOpenAi(
@@ -1043,6 +1085,8 @@ export class ProviderClient {
         );
       }
       applyHashedPromptCacheKey(requestBody, ctx.providerCacheKey);
+    } else {
+      delete requestBody.service_tier;
     }
     if (endpointKey === 'mistral') {
       applyHashedPromptCacheKey(requestBody, ctx.providerCacheKey);

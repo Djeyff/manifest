@@ -339,6 +339,30 @@ export default function DailyProgress() {
     }
   };
 
+  const ensureFutureResetIso = (card: PublicQuotaWalletV2): string => {
+    const raw = card.day_resets_at ?? card.unlocks_at ?? null;
+    const ms = raw ? Date.parse(raw) : NaN;
+    if (Number.isFinite(ms) && ms > Date.now() + 60_000) {
+      return new Date(ms).toISOString();
+    }
+    // Fallback strictly in the future: next 16:00Z (Alibaba) or +24h
+    const now = new Date();
+    const upper = card.name.trim().toUpperCase();
+    const hourUtc = upper === 'ALIBABA' ? 16 : 22;
+    const minUtc = upper === 'ALIBABA' ? 0 : 49;
+    let cand = Date.UTC(
+      now.getUTCFullYear(),
+      now.getUTCMonth(),
+      now.getUTCDate(),
+      hourUtc,
+      minUtc,
+      0,
+      0,
+    );
+    if (cand <= Date.now() + 60_000) cand += 86_400_000;
+    return new Date(cand).toISOString();
+  };
+
   const toggleReserveRelease = async (
     card: PublicQuotaWalletV2,
     group: WalletOverridesGroup,
@@ -347,24 +371,125 @@ export default function DailyProgress() {
     setBusyWalletId(group.wallet_id);
     setError(null);
     try {
-      const expiresAt = card.day_resets_at ?? card.unlocks_at ?? null;
+      const expiresAt = nextEnabled ? ensureFutureResetIso(card) : null;
       await setWalletOverride(group.wallet_id, 'release_reserve', {
         enabled: nextEnabled,
-        expiry_mode: nextEnabled && expiresAt ? 'until_timestamp' : 'manual',
-        expires_at: nextEnabled && expiresAt ? expiresAt : null,
+        expiry_mode: nextEnabled ? 'until_timestamp' : 'manual',
+        expires_at: expiresAt,
         reason: nextEnabled
           ? 'Manual reserve release from Daily Progress'
           : 'Manual reserve re-lock from Daily Progress',
       });
       await Promise.all([refetchOverrides(), refetch()]);
       const name = card.display_name ?? card.name;
-      setNotice(
-        nextEnabled
-          ? `${name}: today's reserve released (governor syncs on next tick).`
-          : `${name}: reserve re-locked (governor syncs on next tick).`,
-      );
+      setNotice(nextEnabled ? `${name}: today's reserve released.` : `${name}: reserve re-locked.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not update reserve release.');
+    } finally {
+      setBusyWalletId(null);
+    }
+  };
+
+  const toggleQuickBurn = async (
+    card: PublicQuotaWalletV2,
+    group: WalletOverridesGroup,
+    nextEnabled: boolean,
+    mode: 'until_daily_reset' | 'until_weekly_reset' = 'until_daily_reset',
+  ) => {
+    setBusyWalletId(group.wallet_id);
+    setError(null);
+    try {
+      const expiresAt = nextEnabled
+        ? mode === 'until_weekly_reset' &&
+          card.weekly_resets_at &&
+          Date.parse(card.weekly_resets_at) > Date.now() + 60_000
+          ? card.weekly_resets_at
+          : ensureFutureResetIso(card)
+        : null;
+      await setWalletOverride(group.wallet_id, 'exempt_daily_quota', {
+        enabled: nextEnabled,
+        expiry_mode: nextEnabled ? mode : 'manual',
+        expires_at: expiresAt,
+        reason: nextEnabled
+          ? `Quick-burn daily cap exempt (${mode}) from Daily Progress`
+          : 'Restored daily cap from Daily Progress',
+      });
+      await Promise.all([refetchOverrides(), refetch()]);
+      const name = card.display_name ?? card.name;
+      setNotice(
+        nextEnabled
+          ? `${name}: daily cap exempted (quick-burn active).`
+          : `${name}: daily cap restored.`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update daily cap exemption.');
+    } finally {
+      setBusyWalletId(null);
+    }
+  };
+
+  const [fastCustomHour, setFastCustomHour] = createSignal<string>('22:00');
+  const setPriorityFast = async (
+    card: PublicQuotaWalletV2,
+    group: WalletOverridesGroup,
+    mode: 'off' | 'until_hour' | 'next_curfew' | 'until_daily_reset' | 'until_weekly_reset',
+  ) => {
+    setBusyWalletId(group.wallet_id);
+    setError(null);
+    try {
+      if (mode === 'off') {
+        await setWalletOverride(group.wallet_id, 'priority_fast_mode', {
+          enabled: false,
+          expiry_mode: 'manual',
+          expires_at: null,
+          reason: 'Priority Fast Mode turned OFF from Daily Progress',
+        });
+        await Promise.all([refetchOverrides(), refetch()]);
+        setNotice('⚡ Priority Fast Mode turned OFF.');
+        return;
+      }
+      let expiryMode:
+        'next_curfew' | 'until_timestamp' | 'until_daily_reset' | 'until_weekly_reset' =
+        mode === 'until_hour' ? 'until_timestamp' : mode;
+      let expiresAt: string | null = null;
+      if (mode === 'until_hour') {
+        const [hhStr, mmStr] = (fastCustomHour() || '22:00').split(':');
+        const hh = Math.max(0, Math.min(23, Number(hhStr) || 0));
+        const mm = Math.max(0, Math.min(59, Number(mmStr) || 0));
+        // Convert America/Santo_Domingo (UTC-4, no DST) HH:MM -> UTC
+        const now = new Date();
+        const sdqMs = now.getTime() - 4 * 3600_000;
+        const sdq = new Date(sdqMs);
+        let targetUtc = Date.UTC(
+          sdq.getUTCFullYear(),
+          sdq.getUTCMonth(),
+          sdq.getUTCDate(),
+          hh + 4,
+          mm,
+          0,
+          0,
+        );
+        if (targetUtc <= Date.now() + 60_000) targetUtc += 86_400_000;
+        expiresAt = new Date(targetUtc).toISOString();
+      } else if (mode === 'until_daily_reset') {
+        expiresAt = ensureFutureResetIso(card);
+      } else if (mode === 'until_weekly_reset') {
+        const wMs = card.weekly_resets_at ? Date.parse(card.weekly_resets_at) : NaN;
+        expiresAt =
+          Number.isFinite(wMs) && wMs > Date.now() + 60_000
+            ? new Date(wMs).toISOString()
+            : new Date(Date.now() + 7 * 86_400_000).toISOString();
+      }
+      await setWalletOverride(group.wallet_id, 'priority_fast_mode', {
+        enabled: true,
+        expiry_mode: expiryMode,
+        expires_at: expiresAt,
+        reason: `Whole-Factory Priority Fast Mode (${mode})`,
+      });
+      await Promise.all([refetchOverrides(), refetch()]);
+      setNotice(`⚡ Whole-Factory Priority Fast Mode ON (${mode.replace(/_/g, ' ')}).`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update Priority Fast Mode.');
     } finally {
       setBusyWalletId(null);
     }
@@ -584,6 +709,15 @@ export default function DailyProgress() {
                   const overrideGroup = () => matchOverrideGroup(card, overrides()?.wallets ?? []);
                   const releaseSwitch = () => overrideGroup()?.switches?.release_reserve ?? null;
                   const releaseOverrideOn = () => Boolean(releaseSwitch()?.enabled);
+                  const exemptSwitch = () => overrideGroup()?.switches?.exempt_daily_quota ?? null;
+                  const exemptDailyOn = () => Boolean(exemptSwitch()?.enabled);
+                  const fastSwitch = () => overrideGroup()?.switches?.priority_fast_mode ?? null;
+                  const fastModeOn = () => Boolean(fastSwitch()?.enabled);
+                  const isOpenAiCard = () => card.name.trim().toUpperCase() === 'OPENAI';
+                  const isQuickBurnCard = () => {
+                    const u = card.name.trim().toUpperCase();
+                    return u === 'OPENAI' || u === 'ALIBABA';
+                  };
                   const resLine = () => reserveLineOf(card, Boolean(overrideGroup()));
                   const unitLine = () => unitLineOf(card, heroMeasure());
 
@@ -705,25 +839,149 @@ export default function DailyProgress() {
                               {(grp) => {
                                 const isBusy = () => busyWalletId() === grp().wallet_id;
                                 const isOn = () => releaseOverrideOn();
+                                const isBurnOn = () => exemptDailyOn();
                                 return (
-                                  <button
-                                    type="button"
-                                    class={`dp-reserve-btn ${
-                                      isOn() ? 'dp-reserve-btn--relock' : 'dp-reserve-btn--release'
-                                    }`}
-                                    disabled={isBusy()}
-                                    onClick={() => void toggleReserveRelease(card, grp(), !isOn())}
-                                  >
-                                    {isBusy()
-                                      ? 'Updating…'
-                                      : isOn()
-                                        ? 'Re-lock reserve'
-                                        : "Release today's reserve"}
-                                  </button>
+                                  <div style={{ display: 'flex', gap: '8px', 'flex-wrap': 'wrap' }}>
+                                    <button
+                                      type="button"
+                                      class={`dp-reserve-btn ${
+                                        isOn()
+                                          ? 'dp-reserve-btn--relock'
+                                          : 'dp-reserve-btn--release'
+                                      }`}
+                                      disabled={isBusy()}
+                                      onClick={() =>
+                                        void toggleReserveRelease(card, grp(), !isOn())
+                                      }
+                                    >
+                                      {isBusy()
+                                        ? 'Updating…'
+                                        : isOn()
+                                          ? 'Re-lock reserve'
+                                          : "Release today's reserve"}
+                                    </button>
+                                    <Show when={isQuickBurnCard()}>
+                                      <button
+                                        type="button"
+                                        class={`dp-reserve-btn ${
+                                          isBurnOn()
+                                            ? 'dp-reserve-btn--relock'
+                                            : 'dp-reserve-btn--release'
+                                        }`}
+                                        disabled={isBusy()}
+                                        onClick={() =>
+                                          void toggleQuickBurn(
+                                            card,
+                                            grp(),
+                                            !isBurnOn(),
+                                            'until_daily_reset',
+                                          )
+                                        }
+                                      >
+                                        {isBusy()
+                                          ? 'Updating…'
+                                          : isBurnOn()
+                                            ? 'Restore daily cap'
+                                            : 'Quick-burn today (exempt daily cap)'}
+                                      </button>
+                                    </Show>
+                                  </div>
                                 );
                               }}
                             </Show>
                           </div>
+                        </Show>
+
+                        {/* Row 7b: Whole-Factory Priority Fast Mode (OpenAI card) */}
+                        <Show when={isOpenAiCard() && overrideGroup()}>
+                          {(grp) => {
+                            const isBusy = () => busyWalletId() === grp().wallet_id;
+                            const active = () => fastModeOn();
+                            return (
+                              <div
+                                class="dp-reserve-row"
+                                style={{ 'margin-top': '8px', 'flex-wrap': 'wrap', gap: '6px' }}
+                              >
+                                <span
+                                  class={`dp-reserve-line ${
+                                    active()
+                                      ? 'dp-reserve-line--unlocked'
+                                      : 'dp-reserve-line--muted'
+                                  }`}
+                                >
+                                  {active()
+                                    ? `⚡ Priority Fast Mode ON${fastSwitch()?.expires_at ? ` · until ${fmtClock(fastSwitch()!.expires_at!)}` : ''}`
+                                    : '⚡ Priority Fast Mode: OFF'}
+                                </span>
+                                <div
+                                  style={{
+                                    display: 'flex',
+                                    gap: '6px',
+                                    'flex-wrap': 'wrap',
+                                    'align-items': 'center',
+                                  }}
+                                >
+                                  <input
+                                    type="time"
+                                    value={fastCustomHour()}
+                                    onInput={(e) => setFastCustomHour(e.currentTarget.value)}
+                                    aria-label="Priority Fast Mode until hour (SDQ)"
+                                    style={{
+                                      padding: '2px 6px',
+                                      'border-radius': '6px',
+                                      'font-size': '12px',
+                                    }}
+                                  />
+                                  <button
+                                    type="button"
+                                    class="dp-reserve-btn dp-reserve-btn--release"
+                                    disabled={isBusy()}
+                                    onClick={() => void setPriorityFast(card, grp(), 'until_hour')}
+                                  >
+                                    Until HH:MM
+                                  </button>
+                                  <button
+                                    type="button"
+                                    class="dp-reserve-btn dp-reserve-btn--release"
+                                    disabled={isBusy()}
+                                    onClick={() => void setPriorityFast(card, grp(), 'next_curfew')}
+                                  >
+                                    Until Curfew
+                                  </button>
+                                  <button
+                                    type="button"
+                                    class="dp-reserve-btn dp-reserve-btn--release"
+                                    disabled={isBusy()}
+                                    onClick={() =>
+                                      void setPriorityFast(card, grp(), 'until_daily_reset')
+                                    }
+                                  >
+                                    Until Daily Reset
+                                  </button>
+                                  <button
+                                    type="button"
+                                    class="dp-reserve-btn dp-reserve-btn--release"
+                                    disabled={isBusy()}
+                                    onClick={() =>
+                                      void setPriorityFast(card, grp(), 'until_weekly_reset')
+                                    }
+                                  >
+                                    Until Weekly Reset
+                                  </button>
+                                  <Show when={active()}>
+                                    <button
+                                      type="button"
+                                      class="dp-reserve-btn dp-reserve-btn--relock"
+                                      disabled={isBusy()}
+                                      onClick={() => void setPriorityFast(card, grp(), 'off')}
+                                    >
+                                      OFF
+                                    </button>
+                                  </Show>
+                                </div>
+                              </div>
+                            );
+                          }}
                         </Show>
 
                         {/* Row 8: Clean reset timing block (Today resets vs Week/Month resets) */}

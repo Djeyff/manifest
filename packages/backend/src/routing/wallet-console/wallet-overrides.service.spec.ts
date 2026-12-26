@@ -126,6 +126,7 @@ describe('WalletOverridesService (RET-1069)', () => {
       'exempt_daily_quota',
       'ignore_5h_pace',
       'release_reserve',
+      'priority_fast_mode',
     ]);
     expect(res.wallets[0].switches.exempt_curfew.enabled).toBe(false);
     expect(res.wallets[0].switches.release_reserve.enabled).toBe(false);
