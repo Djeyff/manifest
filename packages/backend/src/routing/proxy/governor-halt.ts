@@ -47,6 +47,7 @@ export function normalizeGovernorWallet(provider: string | undefined): GovernedW
 }
 
 function isOverrideActive(raw: unknown, nowMs: number): boolean {
+  if (raw === true) return true;
   if (!raw || typeof raw !== 'object') return false;
   const obj = raw as Record<string, unknown>;
   if (obj.active !== true && obj.enabled !== true) return false;

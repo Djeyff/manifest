@@ -94,6 +94,21 @@ describe('checkGovernorWalletHalt', () => {
     resetGovernorHaltCacheForTests();
     expect(checkGovernorWalletHalt('openai', { agentName: 'retenacontrolroom' }, nowMs)).toBeNull();
 
+    // Also accepts the exact boolean `true` shape written by WalletOverridesService
+    writeFileSync(
+      process.env.MANIFEST_COCKPIT_OVERRIDES_FILE!,
+      JSON.stringify({
+        active_overrides: {
+          openai: {
+            release_reserve: true,
+            exempt_daily_quota: true,
+          },
+        },
+      }),
+    );
+    resetGovernorHaltCacheForTests();
+    expect(checkGovernorWalletHalt('openai', { agentName: 'retenacontrolroom' }, nowMs)).toBeNull();
+
     // Now simulate governor having published reason=exempt_daily_quota, then owner clicks Restore daily cap (OFF)
     writeFileSync(
       process.env.MANIFEST_WALLET_GOVERNOR_FILE!,
