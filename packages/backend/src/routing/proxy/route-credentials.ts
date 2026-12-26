@@ -34,6 +34,7 @@ import {
   type WalletGateCallerContext,
   type WalletSpend,
 } from './wallet-budget';
+import { checkGovernorWalletHalt } from './governor-halt';
 
 /** Why a route could not produce a usable provider apiKey. */
 export type CredentialFailureReason = Extract<
@@ -258,14 +259,12 @@ async function selectServingKey(
     walletCaller?: WalletGateCallerContext;
     dashboardUrl?: string;
   },
-): Promise<
-  | {
-      key: { id: string; label: string; apiKey: string | null; region?: string | null } | null;
-      presentation?: CredentialFailurePresentation;
-      /** True when the wallet gate (not legacy selection) chose the row. */
-      selectedByGate?: boolean;
-    }
-  | null> {
+): Promise<{
+  key: { id: string; label: string; apiKey: string | null; region?: string | null } | null;
+  presentation?: CredentialFailurePresentation;
+  /** True when the wallet gate (not legacy selection) chose the row. */
+  selectedByGate?: boolean;
+} | null> {
   const gate = deps.walletBudget;
   const governing = gate && gate.mode() !== 'off';
   if (!gate || !governing) {
@@ -273,7 +272,11 @@ async function selectServingKey(
     // requested and getProviderKeys is available, reorder active candidates so
     // an active preferred wallet stays sticky without ever failing if missing.
     const pref = typeof args.preferredWallet === 'string' ? args.preferredWallet.trim() : '';
-    if (!args.providerKeyLabel && pref && typeof deps.providerKeyService.getProviderKeys === 'function') {
+    if (
+      !args.providerKeyLabel &&
+      pref &&
+      typeof deps.providerKeyService.getProviderKeys === 'function'
+    ) {
       const legacyCandidates = await deps.providerKeyService.getProviderKeys(
         args.tenantId,
         args.provider,
@@ -362,7 +365,12 @@ async function selectServingKey(
   if (firstBlocked && gate.mode() === 'enforce') {
     // Every wallet in the chain refused, and we are enforcing: reject at the
     // door with a receipt instead of silently billing a spent wallet.
-    const vars = walletBudgetMessage(firstBlocked.label, firstBlocked.decision, firstBlocked.config, firstBlocked.spend);
+    const vars = walletBudgetMessage(
+      firstBlocked.label,
+      firstBlocked.decision,
+      firstBlocked.config,
+      firstBlocked.spend,
+    );
     const message = formatManifestError('M200', {
       ...vars,
       dashboardUrl: args.dashboardUrl ?? 'the dashboard',
@@ -411,6 +419,38 @@ export async function resolveRouteCredentials(
   const { providerKeyService, oauth } = deps;
   const { agentId, tenantId, provider, authType } = args;
   let providerKeyLabel = args.providerKeyLabel;
+
+  const govHalt = checkGovernorWalletHalt(provider, args.walletCaller);
+  if (govHalt) {
+    const walletUpper = govHalt.wallet.toUpperCase();
+    const message = formatManifestError('M200', {
+      wallet: walletUpper,
+      rule: govHalt.reason,
+      spend: 'daily cap reached',
+      line: '0% left today',
+      dashboardUrl: args.dashboardUrl ?? 'https://mnfs.retena.app/wallets/progress',
+    });
+    return {
+      ok: false,
+      reason: 'limit_exceeded',
+      tenantProviderId: null,
+      presentation: {
+        code: 'M200',
+        reason: 'limit_exceeded',
+        message,
+        status: WALLET_BUDGET_HTTP_STATUS,
+        errorBody: JSON.stringify({
+          error: {
+            code: 'governor_wallet_halted',
+            wallet: govHalt.wallet,
+            reason: govHalt.reason,
+            message,
+          },
+        }),
+        tenantProviderId: null,
+      },
+    };
+  }
 
   // Single key selection per hop: apiKey, tenant_provider_id, region, and
   // label all come from this one row so they can never diverge.

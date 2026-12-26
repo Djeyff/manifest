@@ -217,6 +217,8 @@ export interface PublicQuotaWalletV2 {
   last_reading_at: string | null;
   /** Read error class (e.g. console_session_expired); null when healthy. */
   error: string | null;
+  /** Human-readable Priority Fast Mode status line when active (owner timezone). */
+  priority_fast_label?: string | null;
 }
 
 export interface PublicQuotaFeed {
@@ -1145,9 +1147,34 @@ export class PublicQuotaService {
       fallbackDayReset,
     );
 
+    const fastRaw =
+      overridesSnap?.factory_priority_fast ?? governorDoc?.factory_priority_fast ?? null;
+    const fastExpMs =
+      fastRaw?.expires_at && typeof fastRaw.expires_at === 'string'
+        ? Date.parse(fastRaw.expires_at)
+        : NaN;
+    const fastActive =
+      Boolean(fastRaw?.active) &&
+      (!fastRaw?.expires_at || (Number.isFinite(fastExpMs) && fastExpMs > nowMs));
+    let priorityFastLabel: string | null = null;
+    if (fastActive) {
+      if (Number.isFinite(fastExpMs)) {
+        const sdqClock = new Intl.DateTimeFormat('en-US', {
+          timeZone: 'America/Santo_Domingo',
+          hour: 'numeric',
+          minute: '2-digit',
+          hour12: true,
+        }).format(new Date(fastExpMs));
+        priorityFastLabel = `⚡ Priority Fast Mode ON · until ${sdqClock}`;
+      } else {
+        priorityFastLabel = '⚡ Priority Fast Mode ON';
+      }
+    }
+
     return {
       name: 'OPENAI',
-      plan_name: PLAN_CHIP_BY_NAME.OPENAI,
+      plan_name: priorityFastLabel ?? PLAN_CHIP_BY_NAME.OPENAI,
+      priority_fast_label: priorityFastLabel,
       source: OPENAI_QUOTA_SOURCE,
       used_today_pct: todayUsed,
       allowed_today_pct: todayAllocation,

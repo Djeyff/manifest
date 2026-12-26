@@ -9,7 +9,7 @@ import { AnthropicOauthService } from '../oauth/anthropic/anthropic-oauth.servic
 import { GeminiOauthService } from '../oauth/gemini/gemini-oauth.service';
 import { KiroOauthService } from '../oauth/kiro/kiro-oauth.service';
 import { XaiOauthService } from '../oauth/xai/xai-oauth.service';
-import { ForwardResult } from './provider-client';
+import { ForwardResult, isFactoryPriorityFastActive } from './provider-client';
 import { SessionMomentumService } from './session-momentum.service';
 import { LimitCheckService } from '../../notifications/services/limit-check.service';
 import { shouldTriggerFallback } from './fallback-status-codes';
@@ -431,7 +431,7 @@ export class ProxyService {
           ),
           this.providerParamSpecs.getSpecs(route.provider, route.authType, primaryModel),
         ]);
-    const primaryRequestParams = explicitModelOverride
+    const rawPrimaryRequestParams = explicitModelOverride
       ? null
       : snapshotRequestParams({
           body,
@@ -442,6 +442,11 @@ export class ProxyService {
             tier: resolved.tier_reasoning_effort ?? null,
           }),
         });
+    const primaryRequestParams = this.withEffectivePriorityServiceTier(
+      rawPrimaryRequestParams,
+      route.provider,
+      body,
+    );
 
     const dashboardUrl = getDashboardUrl(this.config, agentName, 'routing');
 
@@ -775,6 +780,28 @@ export class ProxyService {
       }),
       autofix: autofixRecord,
     };
+  }
+
+  private withEffectivePriorityServiceTier(
+    params: RequestParamDefaults | null,
+    provider: string | undefined,
+    body: Record<string, unknown>,
+  ): RequestParamDefaults | null {
+    if (
+      provider?.toLowerCase() === 'openai' &&
+      (body.service_tier === 'priority' || isFactoryPriorityFastActive())
+    ) {
+      const base =
+        params ??
+        snapshotRequestParams({
+          body,
+          modelParams: null,
+          specs: [],
+        }) ??
+        {};
+      return { ...base, service_tier: 'priority' };
+    }
+    return params;
   }
 
   private recordTierIfScoring(sessionKey: string | undefined, tier: TierSlot): void {
@@ -1479,20 +1506,24 @@ export class ProxyService {
           ? this.providerParamSpecs.getSpecs(success.provider, success.authType, success.model)
           : [],
       ]);
-      const fallbackRequestParams = snapshotRequestParams({
-        body: body as Record<string, unknown>,
-        modelParams: fallbackModelParams,
-        specs: fallbackSpecs,
-        reasoningEffort: resolveEffectiveReasoningEffort(
-          body as Record<string, unknown>,
-          fallbackModelParams,
-          fallbackSpecs,
-          {
-            hop: fallbackRoutes[success.fallbackIndex]?.reasoning_effort ?? null,
-            tier: resolved.tier_reasoning_effort ?? null,
-          },
-        ),
-      });
+      const fallbackRequestParams = this.withEffectivePriorityServiceTier(
+        snapshotRequestParams({
+          body: body as Record<string, unknown>,
+          modelParams: fallbackModelParams,
+          specs: fallbackSpecs,
+          reasoningEffort: resolveEffectiveReasoningEffort(
+            body as Record<string, unknown>,
+            fallbackModelParams,
+            fallbackSpecs,
+            {
+              hop: fallbackRoutes[success.fallbackIndex]?.reasoning_effort ?? null,
+              tier: resolved.tier_reasoning_effort ?? null,
+            },
+          ),
+        }),
+        success.provider,
+        body as Record<string, unknown>,
+      );
       return {
         forward: success.forward,
         meta: this.buildBaseMeta(resolved, success.model, {
@@ -1553,20 +1584,24 @@ export class ProxyService {
           )
         : [],
     ]);
-    const exhaustedRequestParams = snapshotRequestParams({
-      body: body as Record<string, unknown>,
-      modelParams: primaryModelParams,
-      specs: exhaustedSpecs,
-      reasoningEffort: resolveEffectiveReasoningEffort(
-        body as Record<string, unknown>,
-        primaryModelParams,
-        exhaustedSpecs,
-        {
-          hop: resolved.route?.reasoning_effort ?? null,
-          tier: resolved.tier_reasoning_effort ?? null,
-        },
-      ),
-    });
+    const exhaustedRequestParams = this.withEffectivePriorityServiceTier(
+      snapshotRequestParams({
+        body: body as Record<string, unknown>,
+        modelParams: primaryModelParams,
+        specs: exhaustedSpecs,
+        reasoningEffort: resolveEffectiveReasoningEffort(
+          body as Record<string, unknown>,
+          primaryModelParams,
+          exhaustedSpecs,
+          {
+            hop: resolved.route?.reasoning_effort ?? null,
+            tier: resolved.tier_reasoning_effort ?? null,
+          },
+        ),
+      }),
+      primaryProvider,
+      body as Record<string, unknown>,
+    );
     return {
       forward: {
         response: rebuilt,

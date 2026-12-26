@@ -713,6 +713,32 @@ export default function DailyProgress() {
                   const exemptDailyOn = () => Boolean(exemptSwitch()?.enabled);
                   const fastSwitch = () => overrideGroup()?.switches?.priority_fast_mode ?? null;
                   const fastModeOn = () => Boolean(fastSwitch()?.enabled);
+                  const fastBannerLabel = () => {
+                    if (fastModeOn()) {
+                      const clk = fmtClock(fastSwitch()?.expires_at);
+                      return clk
+                        ? `⚡ Priority Fast Mode ON · until ${clk}`
+                        : '⚡ Priority Fast Mode ON';
+                    }
+                    const fp = feed()?.factory_priority_fast;
+                    if (fp?.active) {
+                      const clk = fmtClock(fp.expires_at);
+                      return clk
+                        ? `⚡ Priority Fast Mode ON · until ${clk}`
+                        : '⚡ Priority Fast Mode ON';
+                    }
+                    if (card.plan_name?.includes('Priority Fast Mode ON')) {
+                      return card.plan_name;
+                    }
+                    return null;
+                  };
+                  const cleanPlanName = () => {
+                    if (!card.plan_name) return null;
+                    if (card.plan_name.includes('Priority Fast Mode ON')) {
+                      return 'ChatGPT Pro 100 / Codex';
+                    }
+                    return card.plan_name;
+                  };
                   const isOpenAiCard = () => card.name.trim().toUpperCase() === 'OPENAI';
                   const isQuickBurnCard = () => {
                     const u = card.name.trim().toUpperCase();
@@ -733,8 +759,11 @@ export default function DailyProgress() {
                         <header class="dp-card__head">
                           <div class="dp-card__title-group">
                             <h2 class="dp-card__title">{card.display_name ?? card.name}</h2>
-                            <Show when={card.plan_name}>
-                              <span class="dp-chip dp-chip--plan">{card.plan_name}</span>
+                            <Show when={cleanPlanName()}>
+                              <span class="dp-chip dp-chip--plan">{cleanPlanName()}</span>
+                            </Show>
+                            <Show when={isOpenAiCard() && fastBannerLabel()}>
+                              <span class="dp-chip dp-chip--warn">{fastBannerLabel()}</span>
                             </Show>
                           </div>
                           <div class="dp-card__chips">
