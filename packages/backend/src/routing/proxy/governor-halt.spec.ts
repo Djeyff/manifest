@@ -142,4 +142,68 @@ describe('checkGovernorWalletHalt', () => {
       reason: 'daily_quota_exhausted',
     });
   });
+
+  it('enforces 0ms expiry using switch_expiries even when boolean active_overrides is still true on disk', () => {
+    const expIso = '2026-12-27T22:23:46.000Z';
+    const expMs = Date.parse(expIso);
+    const beforeMs = expMs - 1;
+    const afterMs = expMs + 1;
+
+    writeFileSync(
+      process.env.MANIFEST_WALLET_GOVERNOR_FILE!,
+      JSON.stringify({
+        generated_at_epoch: expMs / 1000 - 10,
+        wallets: {
+          openai: {
+            status: 'healthy',
+            allow: true,
+            halt: false,
+            weekly_pct_left: 70.0,
+            reason: 'exempt_daily_quota',
+            daily: {
+              base_pct: 10.0,
+              rollover_pct: 0.0,
+              reserve_unlocked_pct: 0.0,
+              today_used_pct: 25.0,
+            },
+          },
+        },
+      }),
+    );
+    writeFileSync(
+      process.env.MANIFEST_COCKPIT_OVERRIDES_FILE!,
+      JSON.stringify({
+        updated_at: '2026-12-27T02:00:00.000Z',
+        active_overrides: {
+          openai: {
+            release_reserve: false,
+            exempt_daily_quota: true,
+            exempt_curfew: false,
+            ignore_5h_pace: false,
+          },
+        },
+        switch_expiries: {
+          openai: {
+            release_reserve: null,
+            exempt_daily_quota: expIso,
+            exempt_curfew: null,
+            ignore_5h_pace: null,
+            priority_fast_mode: null,
+          },
+        },
+      }),
+    );
+
+    resetGovernorHaltCacheForTests();
+    expect(
+      checkGovernorWalletHalt('openai', { agentName: 'retenacontrolroom' }, beforeMs),
+    ).toBeNull();
+
+    resetGovernorHaltCacheForTests();
+    expect(checkGovernorWalletHalt('openai', { agentName: 'retenacontrolroom' }, afterMs)).toEqual({
+      halted: true,
+      wallet: 'openai',
+      reason: 'daily_quota_exhausted',
+    });
+  });
 });

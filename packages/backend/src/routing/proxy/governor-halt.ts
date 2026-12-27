@@ -46,13 +46,21 @@ export function normalizeGovernorWallet(provider: string | undefined): GovernedW
   return null;
 }
 
-function isOverrideActive(raw: unknown, nowMs: number): boolean {
-  if (raw === true) return true;
+function isOverrideActive(raw: unknown, nowMs: number, expiryIso?: unknown): boolean {
+  if (raw === true) {
+    if (typeof expiryIso === 'string' && expiryIso.length > 0) {
+      const expMs = Date.parse(expiryIso);
+      if (Number.isFinite(expMs) && expMs <= nowMs) return false;
+    }
+    return true;
+  }
   if (!raw || typeof raw !== 'object') return false;
   const obj = raw as Record<string, unknown>;
   if (obj.active !== true && obj.enabled !== true) return false;
-  if (typeof obj.expires_at === 'string' && obj.expires_at.length > 0) {
-    const expMs = Date.parse(obj.expires_at);
+  const effectiveExp =
+    typeof obj.expires_at === 'string' && obj.expires_at.length > 0 ? obj.expires_at : expiryIso;
+  if (typeof effectiveExp === 'string' && effectiveExp.length > 0) {
+    const expMs = Date.parse(effectiveExp);
     if (Number.isFinite(expMs) && expMs <= nowMs) return false;
   }
   return true;
@@ -108,7 +116,7 @@ function loadState(nowMs: number) {
 /**
  * Real-time Governor daily-cap & hard-park check inside `mnfs-app` so:
  * 1. Multi-hop tiers (`[openai, alibaba]`) skip halted OpenAI with zero upstream calls
- *    and fail over cleanly to Alibaba (`qwen4-max`).
+ *    and fail over cleanly to Alibaba (`qwen3.8-max` / `qwen3.8-flash`).
  * 2. Single-hop / untiered OpenAI requests reject deterministically when OpenAI is halted.
  * 3. Toggling `Quick-burn today (exempt_daily_quota)` or `Release today's reserve` in the
  *    Wallet Console takes effect in 0ms via `cockpit-overrides-v2.json`.
@@ -142,8 +150,21 @@ export function checkGovernorWalletHalt(
     string,
     unknown
   > | null;
-  const exemptDaily = isOverrideActive(walletOv?.exempt_daily_quota, nowMs);
-  const releaseReserve = isOverrideActive(walletOv?.release_reserve, nowMs);
+  const expMap = (ovDoc?.switch_expiries ?? {}) as Record<string, unknown>;
+  const walletExpiries = (expMap[wallet] ?? expMap[`w-${wallet}`] ?? null) as Record<
+    string,
+    unknown
+  > | null;
+  const exemptDaily = isOverrideActive(
+    walletOv?.exempt_daily_quota,
+    nowMs,
+    walletExpiries?.exempt_daily_quota,
+  );
+  const releaseReserve = isOverrideActive(
+    walletOv?.release_reserve,
+    nowMs,
+    walletExpiries?.release_reserve,
+  );
 
   const rawHalt =
     entry.halt === true || entry.allow === false || String(entry.status ?? '') === 'hard_park';

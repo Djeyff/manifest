@@ -487,7 +487,26 @@ export default function DailyProgress() {
         reason: `Whole-Factory Priority Fast Mode (${mode})`,
       });
       await Promise.all([refetchOverrides(), refetch()]);
-      setNotice(`⚡ Whole-Factory Priority Fast Mode ON (${mode.replace(/_/g, ' ')}).`);
+      const refreshedGroup =
+        (overrides()?.wallets ?? []).find((w) => w.wallet_id === group.wallet_id) ?? group;
+      const refreshedCard =
+        (feed()?.wallets_v2 ?? []).find(
+          (c) => c.name.trim().toUpperCase() === card.name.trim().toUpperCase(),
+        ) ?? card;
+      const isOpenAi = refreshedCard.name.trim().toUpperCase() === 'OPENAI';
+      const exemptOn = Boolean(refreshedGroup?.switches?.exempt_daily_quota?.enabled);
+      const stateCode = (refreshedCard.state_code ?? refreshedCard.state ?? '').toLowerCase();
+      const dailyCapped =
+        (refreshedCard.today_left ?? 1) <= 0 ||
+        stateCode === 'paused_governor' ||
+        stateCode === 'parked';
+      if (isOpenAi && !exemptOn && dailyCapped) {
+        setNotice(
+          `⚡ Priority Fast Mode ON (${mode.replace(/_/g, ' ')}) — Note: OpenAI daily cap is reached; enable Quick-Burn if you want OpenAI active before daily reset.`,
+        );
+      } else {
+        setNotice(`⚡ Whole-Factory Priority Fast Mode ON (${mode.replace(/_/g, ' ')}).`);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not update Priority Fast Mode.');
     } finally {

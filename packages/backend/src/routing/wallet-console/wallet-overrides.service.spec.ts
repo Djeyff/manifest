@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Wallet } from '../../entities/wallet.entity';
 import { DecisionLedgerService } from './decision-ledger.service';
@@ -318,5 +321,95 @@ describe('WalletOverridesService (RET-1069)', () => {
     await expect(
       service.undoOverride('t-1', 'owner-1', '00000000-0000-0000-0000-000000000000', now),
     ).rejects.toThrow(NotFoundException);
+  });
+
+  it('emits boolean active_overrides + sibling switch_expiries and syncs mirror on change', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'wallet-ov-'));
+    const origOv = process.env.MANIFEST_COCKPIT_OVERRIDES_FILE;
+    const origGov = process.env.MANIFEST_WALLET_GOVERNOR_FILE;
+    const mirrorPath = join(dir, 'cockpit-overrides-v2.json');
+    const govPath = join(dir, 'wallet-governor.json');
+    process.env.MANIFEST_COCKPIT_OVERRIDES_FILE = mirrorPath;
+    process.env.MANIFEST_WALLET_GOVERNOR_FILE = govPath;
+    try {
+      const { service, overrideRepo } = buildHarness();
+      overrideRepo.rows.push({
+        wallet_id: 'w-openai',
+        wallet_name: 'OPENAI',
+        switch_key: 'exempt_daily_quota',
+        enabled: true,
+        expiry_mode: 'until_timestamp',
+        expires_at: '2026-12-27T22:23:46.000Z',
+        updated_at: '2026-12-27T01:00:00.000Z',
+      });
+
+      const beforeMs = Date.parse('2026-12-27T22:23:45.000Z');
+      const snap = await service.getActiveOverridesSnapshot(beforeMs);
+      expect(snap.active_overrides.openai.exempt_daily_quota).toBe(true);
+      expect(snap.switch_expiries?.openai.exempt_daily_quota).toBe('2026-12-27T22:23:46.000Z');
+
+      const changed1 = await service.syncMirrorIfChanged(snap, beforeMs);
+      expect(changed1).toBe(false); // already mirrored opportunistically by getActiveOverridesSnapshot
+      const onDisk = JSON.parse(readFileSync(mirrorPath, 'utf8'));
+      expect(onDisk.active_overrides.openai.exempt_daily_quota).toBe(true);
+      expect(onDisk.switch_expiries.openai.exempt_daily_quota).toBe('2026-12-27T22:23:46.000Z');
+
+      // Past expiry -> mirror updates to false / null
+      const afterMs = Date.parse('2026-12-27T22:23:47.000Z');
+      const changed2 = await service.syncMirrorIfChanged(undefined, afterMs);
+      expect(changed2).toBe(true);
+      const onDiskAfter = JSON.parse(readFileSync(mirrorPath, 'utf8'));
+      expect(onDiskAfter.active_overrides.openai.exempt_daily_quota).toBe(false);
+      expect(onDiskAfter.switch_expiries.openai.exempt_daily_quota).toBeNull();
+    } finally {
+      if (origOv === undefined) delete process.env.MANIFEST_COCKPIT_OVERRIDES_FILE;
+      else process.env.MANIFEST_COCKPIT_OVERRIDES_FILE = origOv;
+      if (origGov === undefined) delete process.env.MANIFEST_WALLET_GOVERNOR_FILE;
+      else process.env.MANIFEST_WALLET_GOVERNOR_FILE = origGov;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('expires previous-cycle until_daily_reset override when OpenAI weekly_reset_at shifts earlier on rollover', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'wallet-ov-roll-'));
+    const origOv = process.env.MANIFEST_COCKPIT_OVERRIDES_FILE;
+    const origGov = process.env.MANIFEST_WALLET_GOVERNOR_FILE;
+    process.env.MANIFEST_COCKPIT_OVERRIDES_FILE = join(dir, 'cockpit-overrides-v2.json');
+    process.env.MANIFEST_WALLET_GOVERNOR_FILE = join(dir, 'wallet-governor.json');
+    try {
+      // New weekly cycle started at 2026-12-27T22:23:46Z (weekly_reset_at = 2027-01-03T22:23:46Z)
+      writeFileSync(
+        process.env.MANIFEST_WALLET_GOVERNOR_FILE,
+        JSON.stringify({
+          wallets: {
+            openai: {
+              weekly_reset_at: '2027-01-03T22:23:46.000Z',
+            },
+          },
+        }),
+      );
+      const { service, overrideRepo } = buildHarness();
+      // Stored override from previous cycle whose expires_at was 22:49:04Z (25m after the shifted rollover)
+      overrideRepo.rows.push({
+        wallet_id: 'w-openai',
+        wallet_name: 'OPENAI',
+        switch_key: 'exempt_daily_quota',
+        enabled: true,
+        expiry_mode: 'until_daily_reset',
+        expires_at: '2026-12-27T22:49:04.000Z',
+        updated_at: '2026-12-27T20:00:00.000Z',
+      });
+
+      const afterRolloverMs = Date.parse('2026-12-27T22:30:00.000Z');
+      const snap = await service.getActiveOverridesSnapshot(afterRolloverMs);
+      expect(snap.active_overrides.openai.exempt_daily_quota).toBe(false);
+      expect(snap.switch_expiries?.openai.exempt_daily_quota).toBeNull();
+    } finally {
+      if (origOv === undefined) delete process.env.MANIFEST_COCKPIT_OVERRIDES_FILE;
+      else process.env.MANIFEST_COCKPIT_OVERRIDES_FILE = origOv;
+      if (origGov === undefined) delete process.env.MANIFEST_WALLET_GOVERNOR_FILE;
+      else process.env.MANIFEST_WALLET_GOVERNOR_FILE = origGov;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

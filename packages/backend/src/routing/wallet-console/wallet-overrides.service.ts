@@ -1,4 +1,10 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+  OnModuleDestroy,
+  OnModuleInit,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
@@ -40,6 +46,10 @@ export interface ActiveOverridesSnapshot {
     openai: ActiveWalletOverrideFlags;
     alibaba: ActiveWalletOverrideFlags;
   };
+  switch_expiries?: {
+    openai: Record<WalletOverrideSwitchKey, string | null>;
+    alibaba: Record<WalletOverrideSwitchKey, string | null>;
+  };
   factory_priority_fast: {
     active: boolean;
     expiry_mode: string;
@@ -55,6 +65,24 @@ function emptyFlags(): ActiveWalletOverrideFlags {
     ignore_5h_pace: false,
     priority_fast_mode: { active: false, expiry_mode: 'manual', expires_at: null },
   };
+}
+
+function emptyExpiries(): Record<WalletOverrideSwitchKey, string | null> {
+  return {
+    exempt_curfew: null,
+    exempt_daily_quota: null,
+    ignore_5h_pace: null,
+    release_reserve: null,
+    priority_fast_mode: null,
+  };
+}
+
+function mirrorComparableKey(doc: Record<string, unknown>): string {
+  return JSON.stringify({
+    active_overrides: doc.active_overrides ?? null,
+    switch_expiries: doc.switch_expiries ?? null,
+    factory_priority_fast: doc.factory_priority_fast ?? null,
+  });
 }
 
 function cockpitOverridesMirrorPath(): string {
@@ -273,7 +301,10 @@ function toView(
  * ruling auto-mint and idempotent 1-click Undo.
  */
 @Injectable()
-export class WalletOverridesService {
+export class WalletOverridesService implements OnModuleInit, OnModuleDestroy {
+  private mirrorSyncTimer: ReturnType<typeof setInterval> | null = null;
+  private lastMirroredKey: string | null = null;
+
   constructor(
     private readonly console: WalletConsoleService,
     private readonly ledger: DecisionLedgerService,
@@ -284,6 +315,21 @@ export class WalletOverridesService {
     @InjectRepository(WalletOverrideAudit)
     private readonly auditRepo: Repository<WalletOverrideAudit>,
   ) {}
+
+  onModuleInit(): void {
+    void this.syncMirrorIfChanged();
+    this.mirrorSyncTimer = setInterval(() => {
+      void this.syncMirrorIfChanged();
+    }, 30_000);
+    this.mirrorSyncTimer.unref();
+  }
+
+  onModuleDestroy(): void {
+    if (this.mirrorSyncTimer) {
+      clearInterval(this.mirrorSyncTimer);
+      this.mirrorSyncTimer = null;
+    }
+  }
 
   /**
    * List all per-wallet override switches for the tenant plus the flat `active`
@@ -696,11 +742,23 @@ export class WalletOverridesService {
    * internal PublicQuotaService / proxy / governor mirror consumption).
    */
   async getActiveOverridesSnapshot(nowMs: number = Date.now()): Promise<ActiveOverridesSnapshot> {
+    const snap = await this.computeActiveOverridesSnapshot(nowMs);
+    void this.syncMirrorIfChanged(snap);
+    return snap;
+  }
+
+  private async computeActiveOverridesSnapshot(
+    nowMs: number = Date.now(),
+  ): Promise<ActiveOverridesSnapshot> {
     const out: ActiveOverridesSnapshot = {
       updated_at: new Date(nowMs).toISOString(),
       active_overrides: {
         openai: emptyFlags(),
         alibaba: emptyFlags(),
+      },
+      switch_expiries: {
+        openai: emptyExpiries(),
+        alibaba: emptyExpiries(),
       },
       factory_priority_fast: {
         active: false,
@@ -710,6 +768,7 @@ export class WalletOverridesService {
     };
     try {
       const rows = await this.overrideRepo.find({ where: { enabled: true } });
+      let openaiWeeklyCycleStartMs: number | null | undefined;
       for (const row of rows) {
         const expIso = normalizeIso(row.expires_at);
         const expMs = expIso ? Date.parse(expIso) : null;
@@ -723,6 +782,22 @@ export class WalletOverridesService {
             : hay.includes('alibaba') || hay.includes('qwen')
               ? 'alibaba'
               : null;
+        // Weekly-reset shift guard: if OpenAI shifted weekly_reset_at earlier on rollover,
+        // treat any previous-cycle `until_daily_reset` override as expired once the new cycle starts.
+        if (key === 'openai' && row.expiry_mode === 'until_daily_reset') {
+          if (openaiWeeklyCycleStartMs === undefined) {
+            const weeklyResetIso = readResetFromGovernor('openai', 'weekly', nowMs);
+            const weeklyMs = weeklyResetIso ? Date.parse(weeklyResetIso) : NaN;
+            openaiWeeklyCycleStartMs = Number.isFinite(weeklyMs) ? weeklyMs - 7 * 86_400_000 : null;
+          }
+          if (openaiWeeklyCycleStartMs !== null && nowMs >= openaiWeeklyCycleStartMs) {
+            const updatedIso = normalizeIso(row.updated_at);
+            const updatedMs = updatedIso ? Date.parse(updatedIso) : NaN;
+            if (Number.isFinite(updatedMs) && updatedMs < openaiWeeklyCycleStartMs) {
+              continue;
+            }
+          }
+        }
         if (row.switch_key === 'priority_fast_mode') {
           const fastObj = {
             active: true,
@@ -730,16 +805,26 @@ export class WalletOverridesService {
             expires_at: expIso,
           };
           out.factory_priority_fast = fastObj;
-          if (key) out.active_overrides[key].priority_fast_mode = fastObj;
+          if (key) {
+            out.active_overrides[key].priority_fast_mode = fastObj;
+            out.switch_expiries![key].priority_fast_mode = expIso;
+          }
           continue;
         }
         if (!key) continue;
-        if (row.switch_key === 'release_reserve') out.active_overrides[key].release_reserve = true;
-        else if (row.switch_key === 'exempt_daily_quota')
+        if (row.switch_key === 'release_reserve') {
+          out.active_overrides[key].release_reserve = true;
+          out.switch_expiries![key].release_reserve = expIso;
+        } else if (row.switch_key === 'exempt_daily_quota') {
           out.active_overrides[key].exempt_daily_quota = true;
-        else if (row.switch_key === 'exempt_curfew') out.active_overrides[key].exempt_curfew = true;
-        else if (row.switch_key === 'ignore_5h_pace')
+          out.switch_expiries![key].exempt_daily_quota = expIso;
+        } else if (row.switch_key === 'exempt_curfew') {
+          out.active_overrides[key].exempt_curfew = true;
+          out.switch_expiries![key].exempt_curfew = expIso;
+        } else if (row.switch_key === 'ignore_5h_pace') {
           out.active_overrides[key].ignore_5h_pace = true;
+          out.switch_expiries![key].ignore_5h_pace = expIso;
+        }
       }
     } catch {
       // fail-closed: return empty active overrides if DB query fails
@@ -747,13 +832,50 @@ export class WalletOverridesService {
     return out;
   }
 
+  async syncMirrorIfChanged(
+    precomputed?: ActiveOverridesSnapshot,
+    nowMs: number = Date.now(),
+  ): Promise<boolean> {
+    try {
+      const snap = precomputed ?? (await this.computeActiveOverridesSnapshot(nowMs));
+      const nextKey = mirrorComparableKey(snap as unknown as Record<string, unknown>);
+      const target = cockpitOverridesMirrorPath();
+      if (this.lastMirroredKey === null) {
+        try {
+          const existingDoc = JSON.parse(readFileSync(target, 'utf8')) as Record<string, unknown>;
+          if (existingDoc && typeof existingDoc === 'object') {
+            this.lastMirroredKey = mirrorComparableKey(existingDoc);
+          }
+        } catch {
+          // Missing or unreadable mirror file -> write fresh snapshot
+        }
+      }
+      if (this.lastMirroredKey === nextKey) {
+        return false;
+      }
+      this.writeMirrorAtomic(snap, target, nextKey);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private writeMirrorAtomic(
+    snap: ActiveOverridesSnapshot,
+    target: string = cockpitOverridesMirrorPath(),
+    comparableKey?: string,
+  ): void {
+    const tmp = `${target}.tmp`;
+    writeFileSync(tmp, JSON.stringify(snap, null, 2));
+    renameSync(tmp, target);
+    this.lastMirroredKey =
+      comparableKey ?? mirrorComparableKey(snap as unknown as Record<string, unknown>);
+  }
+
   private async mirrorActiveOverrides(nowMs: number): Promise<void> {
     try {
-      const snap = await this.getActiveOverridesSnapshot(nowMs);
-      const target = cockpitOverridesMirrorPath();
-      const tmp = `${target}.tmp`;
-      writeFileSync(tmp, JSON.stringify(snap, null, 2));
-      renameSync(tmp, target);
+      const snap = await this.computeActiveOverridesSnapshot(nowMs);
+      this.writeMirrorAtomic(snap);
     } catch {
       // Non-fatal in unit tests or read-only volumes
     }
