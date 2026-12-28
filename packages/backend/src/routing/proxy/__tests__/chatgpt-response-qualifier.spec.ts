@@ -4,6 +4,7 @@ import {
   parseCodexSemanticOutputTimeoutMs,
   qualifyChatGptResponse,
 } from '../chatgpt-response-qualifier';
+import { SSE_BUFFER_OVERFLOW_MESSAGE } from '../sse-parser';
 
 function event(type: string, data: Record<string, unknown>): string {
   return `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
@@ -451,6 +452,435 @@ describe('qualifyChatGptResponse', () => {
     await expect(response.json()).resolves.toMatchObject({
       error: { code: 'stream_buffer_overflow' },
     });
+  });
+
+  it('preserves parser overflow errors and cancels the source stream', async () => {
+    let cancelled = false;
+    const source = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('x'.repeat(1_048_577)));
+        },
+        cancel() {
+          cancelled = true;
+        },
+      }),
+      { status: 200 },
+    );
+
+    const response = await qualifyChatGptResponse(source, {
+      downstreamFormat: 'responses',
+    });
+
+    expect(response.status).toBe(502);
+    await expect(response.json()).resolves.toMatchObject({
+      error: {
+        code: 'stream_buffer_overflow',
+        message: SSE_BUFFER_OVERFLOW_MESSAGE,
+      },
+    });
+    expect(cancelled).toBe(true);
+  });
+
+  it('replays more than one MiB of valid reasoning events under the default cumulative budget', async () => {
+    const reasoning = event('response.reasoning_summary.delta', { delta: 'x'.repeat(24_000) });
+    const deliverable = event('response.output_text.delta', { delta: 'done' });
+    const sse = reasoning.repeat(50) + deliverable;
+    const response = await qualifyChatGptResponse(codexResponse(sse), {
+      downstreamFormat: 'responses',
+    });
+    expect(response.status).toBe(200);
+    await expect(response.text()).resolves.toBe(sse);
+  });
+
+  it('respects an explicit cumulative byte cap even for valid reasoning events', async () => {
+    const reasoning = event('response.reasoning_summary.delta', { delta: 'x'.repeat(400) });
+    const response = await qualifyChatGptResponse(codexResponse(reasoning.repeat(4)), {
+      downstreamFormat: 'responses',
+      maxBufferSize: 1024,
+    });
+    expect(response.status).toBe(502);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { code: 'stream_buffer_overflow' },
+    });
+  });
+
+  it('extends only the production deadline for recent reasoning progress, with a fixed 30s ceiling', async () => {
+    jest.useFakeTimers();
+    const oldEnv = process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS;
+    process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS = '90000';
+    jest.resetModules();
+    try {
+      const { qualifyChatGptResponse: qualify } = await import('../chatgpt-response-qualifier');
+      const encoder = new TextEncoder();
+      const chunks = [
+        [85_000, event('response.reasoning_summary.delta', { delta: 'thinking' })],
+        [20_000, event('response.output_text.delta', { delta: 'answer' })],
+      ] as const;
+      let index = 0;
+      const source = new Response(
+        new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            if (index >= chunks.length) return;
+            const [delay, body] = chunks[index++];
+            await new Promise((resolve) => setTimeout(resolve, delay));
+            controller.enqueue(encoder.encode(body));
+          },
+          cancel() {},
+        }),
+        { status: 200 },
+      );
+      const pending = qualify(source, { downstreamFormat: 'responses' });
+      await jest.advanceTimersByTimeAsync(105_000);
+      const response = await pending;
+      expect(response.status).toBe(200);
+    } finally {
+      if (oldEnv === undefined) delete process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS;
+      else process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS = oldEnv;
+      jest.useRealTimers();
+      jest.resetModules();
+    }
+  });
+
+  it.each([
+    [
+      'keepalive does not extend',
+      [
+        [85_000, ': keepalive\n\n'],
+        [20_000, event('response.output_text.delta', { delta: 'late' })],
+      ],
+      undefined,
+    ],
+    [
+      'stale reasoning does not extend',
+      [
+        [10_000, event('response.reasoning_summary.delta', { delta: 'early' })],
+        [95_000, event('response.output_text.delta', { delta: 'late' })],
+      ],
+      undefined,
+    ],
+    [
+      'explicit deadline stays strict',
+      [
+        [85_000, event('response.reasoning_summary.delta', { delta: 'thinking' })],
+        [10_000, event('response.output_text.delta', { delta: 'late' })],
+      ],
+      90_000,
+    ],
+    [
+      'production grace has an absolute ceiling',
+      [
+        [89_000, event('response.reasoning_summary.delta', { delta: 'thinking' })],
+        [32_000, event('response.output_text.delta', { delta: 'late' })],
+      ],
+      undefined,
+    ],
+  ] as const)('%s', async (_label, chunks, explicitTimeout) => {
+    jest.useFakeTimers();
+    const oldEnv = process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS;
+    process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS = '90000';
+    jest.resetModules();
+    let cancelled = false;
+    try {
+      const { qualifyChatGptResponse: qualify } = await import('../chatgpt-response-qualifier');
+      const encoder = new TextEncoder();
+      let index = 0;
+      const source = new Response(
+        new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            if (index >= chunks.length) return;
+            const [delay, body] = chunks[index++];
+            await new Promise((resolve) => setTimeout(resolve, delay));
+            controller.enqueue(encoder.encode(body));
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+        { status: 200 },
+      );
+      const pending = qualify(source, {
+        downstreamFormat: 'responses',
+        ...(explicitTimeout === undefined ? {} : { timeoutMs: explicitTimeout }),
+      });
+      await jest.advanceTimersByTimeAsync(130_000);
+      const response = await pending;
+      expect(response.status).toBe(504);
+      if (_label === 'production grace has an absolute ceiling') {
+        await expect(response.json()).resolves.toMatchObject({
+          error: { message: 'ChatGPT Codex produced no text or tool output within 119000ms' },
+        });
+      }
+      expect(cancelled).toBe(true);
+    } finally {
+      if (oldEnv === undefined) delete process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS;
+      else process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS = oldEnv;
+      jest.useRealTimers();
+      jest.resetModules();
+    }
+  });
+
+  it('does not extend configured deadlines below the production default', async () => {
+    jest.useFakeTimers();
+    const oldEnv = process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS;
+    process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS = '10000';
+    jest.resetModules();
+    let cancelled = false;
+    try {
+      const { qualifyChatGptResponse: qualify } = await import('../chatgpt-response-qualifier');
+      const encoder = new TextEncoder();
+      const chunks = [
+        [8_500, event('response.reasoning_summary.delta', { delta: 'thinking' })],
+        [5_000, event('response.output_text.delta', { delta: 'late' })],
+      ] as const;
+      let index = 0;
+      const source = new Response(
+        new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            if (index >= chunks.length) return;
+            const [delay, body] = chunks[index++];
+            await new Promise((resolve) => setTimeout(resolve, delay));
+            controller.enqueue(encoder.encode(body));
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+        { status: 200 },
+      );
+      const pending = qualify(source, { downstreamFormat: 'responses' });
+      await jest.advanceTimersByTimeAsync(14_000);
+      const response = await pending;
+      expect(response.status).toBe(504);
+      await expect(response.json()).resolves.toMatchObject({
+        error: { message: 'ChatGPT Codex produced no text or tool output within 10000ms' },
+      });
+      expect(cancelled).toBe(true);
+    } finally {
+      if (oldEnv === undefined) delete process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS;
+      else process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS = oldEnv;
+      jest.useRealTimers();
+      jest.resetModules();
+    }
+  });
+
+  it('ignores whitespace-only reasoning for grace', async () => {
+    jest.useFakeTimers();
+    const oldEnv = process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS;
+    process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS = '90000';
+    jest.resetModules();
+    let cancelled = false;
+    try {
+      const { qualifyChatGptResponse: qualify } = await import('../chatgpt-response-qualifier');
+      const encoder = new TextEncoder();
+      const chunks = [
+        [85_000, event('response.reasoning_summary.delta', { delta: '   ' })],
+        [10_000, event('response.output_text.delta', { delta: 'late' })],
+      ] as const;
+      let index = 0;
+      const source = new Response(
+        new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            if (index >= chunks.length) return;
+            const [delay, body] = chunks[index++];
+            await new Promise((resolve) => setTimeout(resolve, delay));
+            controller.enqueue(encoder.encode(body));
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+        { status: 200 },
+      );
+      const pending = qualify(source, { downstreamFormat: 'responses' });
+      await jest.advanceTimersByTimeAsync(100_000);
+      const response = await pending;
+      expect(response.status).toBe(504);
+      await expect(response.json()).resolves.toMatchObject({
+        error: { message: 'ChatGPT Codex produced no text or tool output within 90000ms' },
+      });
+      expect(cancelled).toBe(true);
+    } finally {
+      if (oldEnv === undefined) delete process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS;
+      else process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS = oldEnv;
+      jest.useRealTimers();
+      jest.resetModules();
+    }
+  });
+
+  it.each([
+    ['response.reasoning_summary.delta', 'summary text'],
+    ['response.reasoning_summary.delta', { text: 'summary text' }],
+    ['response.reasoning_summary_text.delta', 'summary text'],
+    ['response.reasoning_summary_text.delta', { text: 'summary text' }],
+    ['response.reasoning_summary_part.delta', 'summary text'],
+    ['response.reasoning_summary_part.delta', { text: 'summary text' }],
+  ] as const)(
+    'does not duplicate streamed %s reasoning summary on chat-completions recovery and preserves bytes on responses replay',
+    async (eventType, delta) => {
+      const summaryDelta = event(eventType, { delta });
+      const completed = event('response.completed', {
+        response: {
+          output: [
+            { type: 'reasoning', summary: [{ type: 'summary_text', text: 'summary text' }] },
+            { type: 'message', content: [{ type: 'output_text', text: 'final answer' }] },
+          ],
+        },
+      });
+      const sse = summaryDelta + completed;
+
+      const chatResp = await qualifyChatGptResponse(codexResponse(sse), {
+        downstreamFormat: 'chat-completions',
+      });
+      expect(chatResp.status).toBe(200);
+      const chatBody = await chatResp.text();
+      const summaryMatches = chatBody.match(/summary text/g) ?? [];
+      // Emitted once in the original summary delta and once in the terminal response.completed payload,
+      // never synthesized a second time as a recovery reasoning delta.
+      expect(summaryMatches).toHaveLength(2);
+      expect(chatBody).toContain('final answer');
+
+      const responsesResp = await qualifyChatGptResponse(codexResponse(sse), {
+        downstreamFormat: 'responses',
+      });
+      expect(responsesResp.status).toBe(200);
+      await expect(responsesResp.text()).resolves.toBe(sse);
+    },
+  );
+
+  it.each([
+    ['response.reasoning_summary_part.delta', 'thinking'],
+    ['response.reasoning_summary_part.delta', { text: 'thinking' }],
+    ['response.reasoning_summary_text.delta', { text: 'thinking' }],
+    ['response.reasoning_summary.delta', { text: 'thinking' }],
+  ] as const)(
+    'extends 90s production deadline for meaningful %s progress at 85s followed by text at 105s',
+    async (eventType, delta) => {
+      jest.useFakeTimers();
+      const oldEnv = process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS;
+      process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS = '90000';
+      jest.resetModules();
+      try {
+        const { qualifyChatGptResponse: qualify } = await import('../chatgpt-response-qualifier');
+        const encoder = new TextEncoder();
+        const chunks = [
+          [85_000, event(eventType, { delta })],
+          [20_000, event('response.output_text.delta', { delta: 'answer' })],
+        ] as const;
+        let index = 0;
+        const source = new Response(
+          new ReadableStream<Uint8Array>({
+            async pull(controller) {
+              if (index >= chunks.length) return;
+              const [delay, body] = chunks[index++];
+              await new Promise((resolve) => setTimeout(resolve, delay));
+              controller.enqueue(encoder.encode(body));
+            },
+            cancel() {},
+          }),
+          { status: 200 },
+        );
+        const pending = qualify(source, { downstreamFormat: 'responses' });
+        await jest.advanceTimersByTimeAsync(105_000);
+        const response = await pending;
+        expect(response.status).toBe(200);
+      } finally {
+        if (oldEnv === undefined) delete process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS;
+        else process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS = oldEnv;
+        jest.useRealTimers();
+        jest.resetModules();
+      }
+    },
+  );
+
+  it('does not count raw response.reasoning_text.delta as visible text or progress', async () => {
+    jest.useFakeTimers();
+    const oldEnv = process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS;
+    process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS = '90000';
+    jest.resetModules();
+    let cancelled = false;
+    try {
+      const { qualifyChatGptResponse: qualify } = await import('../chatgpt-response-qualifier');
+      const encoder = new TextEncoder();
+      const chunks = [
+        [85_000, event('response.reasoning_text.delta', { delta: 'raw chain of thought' })],
+        [10_000, event('response.output_text.delta', { delta: 'late' })],
+      ] as const;
+      let index = 0;
+      const source = new Response(
+        new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            if (index >= chunks.length) return;
+            const [delay, body] = chunks[index++];
+            await new Promise((resolve) => setTimeout(resolve, delay));
+            controller.enqueue(encoder.encode(body));
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+        { status: 200 },
+      );
+      const pending = qualify(source, { downstreamFormat: 'responses' });
+      await jest.advanceTimersByTimeAsync(100_000);
+      const response = await pending;
+      expect(response.status).toBe(504);
+      await expect(response.json()).resolves.toMatchObject({
+        error: { message: 'ChatGPT Codex produced no text or tool output within 90000ms' },
+      });
+      expect(cancelled).toBe(true);
+    } finally {
+      if (oldEnv === undefined) delete process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS;
+      else process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS = oldEnv;
+      jest.useRealTimers();
+      jest.resetModules();
+    }
+  });
+
+  it('stops continuous reasoning progress without output by 120s', async () => {
+    jest.useFakeTimers();
+    const oldEnv = process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS;
+    process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS = '90000';
+    jest.resetModules();
+    let cancelled = false;
+    try {
+      const { qualifyChatGptResponse: qualify } = await import('../chatgpt-response-qualifier');
+      const encoder = new TextEncoder();
+      const chunks = [
+        [75_000, event('response.reasoning_summary_part.delta', { delta: { text: 'step 1' } })],
+        [15_000, event('response.reasoning_summary_text.delta', { delta: { text: 'step 2' } })],
+        [15_000, event('response.reasoning_summary.delta', { delta: 'step 3' })],
+        [20_000, event('response.output_text.delta', { delta: 'too late' })],
+      ] as const;
+      let index = 0;
+      const source = new Response(
+        new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            if (index >= chunks.length) return;
+            const [delay, body] = chunks[index++];
+            await new Promise((resolve) => setTimeout(resolve, delay));
+            controller.enqueue(encoder.encode(body));
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+        { status: 200 },
+      );
+      const pending = qualify(source, { downstreamFormat: 'responses' });
+      await jest.advanceTimersByTimeAsync(130_000);
+      const response = await pending;
+      expect(response.status).toBe(504);
+      await expect(response.json()).resolves.toMatchObject({
+        error: { message: 'ChatGPT Codex produced no text or tool output within 120000ms' },
+      });
+      expect(cancelled).toBe(true);
+    } finally {
+      if (oldEnv === undefined) delete process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS;
+      else process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS = oldEnv;
+      jest.useRealTimers();
+      jest.resetModules();
+    }
   });
 
   it('maps source stream errors to an HTTP failure', async () => {

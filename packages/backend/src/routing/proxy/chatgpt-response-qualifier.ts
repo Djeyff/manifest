@@ -1,6 +1,14 @@
-import { buildResponsesSseError } from './chatgpt-adapter';
+import {
+  buildResponsesSseError,
+  isReasoningDeltaEvent,
+  reasoningDeltaText,
+} from './chatgpt-adapter';
 import { isObjectRecord, safeParse } from './chatgpt-helpers';
-import { createSsePayloadParser, DEFAULT_MAX_SSE_BUFFER_SIZE } from './sse-parser';
+import {
+  createSsePayloadParser,
+  DEFAULT_MAX_SSE_BUFFER_SIZE,
+  SSE_BUFFER_OVERFLOW_MESSAGE,
+} from './sse-parser';
 
 type DownstreamFormat = 'chat-completions' | 'responses';
 
@@ -19,6 +27,8 @@ const encoder = new TextEncoder();
 // Allow quiet Codex reasoning beyond generic stream warm-up without delaying
 // fallback for the full provider request deadline when no output ever arrives.
 export const DEFAULT_CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS = 60_000;
+const CODEX_REASONING_GRACE_MS = 30_000;
+const DEFAULT_REPLAY_BUFFER_SIZE = 4 * 1024 * 1024;
 const MAX_TIMER_MS = 2_147_483_647;
 
 export function parseCodexSemanticOutputTimeoutMs(
@@ -256,30 +266,49 @@ export async function qualifyChatGptResponse(
   }
 
   const timeoutMs = options.timeoutMs ?? CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS;
-  const maxBufferSize = options.maxBufferSize ?? DEFAULT_MAX_SSE_BUFFER_SIZE;
+  const maxBufferSize = options.maxBufferSize ?? DEFAULT_REPLAY_BUFFER_SIZE;
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
-  const parser = createSsePayloadParser({ maxBufferSize });
+  const parser = createSsePayloadParser({ maxBufferSize: DEFAULT_MAX_SSE_BUFFER_SIZE });
   const buffered: Uint8Array[] = [];
   const payloads: string[] = [];
   let bufferedSize = 0;
   let sawReasoningDelta = false;
-  const semanticOutputDeadline = performance.now() + timeoutMs;
+  const startedAt = performance.now();
+  const baseDeadline = startedAt + timeoutMs;
+  let semanticOutputDeadline = baseDeadline;
+  let effectiveTimeoutMs = timeoutMs;
+  const allowReasoningGrace =
+    options.timeoutMs === undefined && timeoutMs >= DEFAULT_CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS;
 
   const processPayloads = async (newPayloads: string[]): Promise<Response | null> => {
     for (const payload of newPayloads) {
-      payloads.push(payload);
+      if (options.downstreamFormat === 'chat-completions') payloads.push(payload);
       const event = parseEvent(payload);
       if (!event) continue;
 
       if (isDeliverable(event)) {
         return responseWithBody(response, replayStream(reader, buffered));
       }
-      if (
-        event.type === 'response.reasoning_summary.delta' ||
-        event.type === 'response.reasoning_summary_text.delta'
-      ) {
-        sawReasoningDelta = true;
+      if (isReasoningDeltaEvent(event.type)) {
+        const text = reasoningDeltaText(event.data);
+        if (text.length > 0) {
+          sawReasoningDelta = true;
+        }
+        if (text.trim().length > 0) {
+          const now = performance.now();
+          if (
+            allowReasoningGrace &&
+            now < semanticOutputDeadline &&
+            now >= baseDeadline - CODEX_REASONING_GRACE_MS
+          ) {
+            semanticOutputDeadline = Math.min(
+              baseDeadline + CODEX_REASONING_GRACE_MS,
+              Math.max(semanticOutputDeadline, now + CODEX_REASONING_GRACE_MS),
+            );
+            effectiveTimeoutMs = semanticOutputDeadline - startedAt;
+          }
+        }
       }
       if (event.type === 'error' || event.type === 'response.failed') {
         const error = buildResponsesSseError(event.data);
@@ -331,12 +360,12 @@ export async function qualifyChatGptResponse(
     while (true) {
       const remainingMs = Math.max(0, semanticOutputDeadline - performance.now());
       const read = await readWithTimeout(reader, remainingMs);
-      if (!read) {
+      if (!read || performance.now() >= semanticOutputDeadline) {
         await discard(reader);
         return errorResponse(
           response,
           504,
-          `ChatGPT Codex produced no text or tool output within ${timeoutMs}ms`,
+          `ChatGPT Codex produced no text or tool output within ${effectiveTimeoutMs}ms`,
           'stream_timeout',
         );
       }
@@ -371,8 +400,11 @@ export async function qualifyChatGptResponse(
       );
       if (qualified) return qualified;
     }
-  } catch {
+  } catch (error) {
     await discard(reader);
+    if (error instanceof Error && error.message === SSE_BUFFER_OVERFLOW_MESSAGE) {
+      return errorResponse(response, 502, error.message, 'stream_buffer_overflow');
+    }
     return errorResponse(
       response,
       502,
