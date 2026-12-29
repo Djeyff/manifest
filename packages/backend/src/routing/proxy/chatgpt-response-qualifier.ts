@@ -15,6 +15,12 @@ type DownstreamFormat = 'chat-completions' | 'responses';
 export interface ChatGptResponseQualifierOptions {
   downstreamFormat: DownstreamFormat;
   timeoutMs?: number;
+  /**
+   * Minimum semantic-output deadline when `timeoutMs` is not explicitly pinned.
+   * Allows silent encrypted reasoning (`summary: "none"`, no summary deltas on
+   * the wire) at `high`/`xhigh`/`max` effort to complete without 90s 504 aborts.
+   */
+  minTimeoutMs?: number;
   maxBufferSize?: number;
   /**
    * Maximum cumulative extension above `baseDeadline` while non-whitespace
@@ -76,12 +82,16 @@ function outputTextParts(item: Record<string, unknown>): { index: number; text: 
 }
 
 function isDeliverable(event: ParsedEvent): boolean {
-  if (event.type === 'response.output_text.delta') {
+  if (
+    event.type === 'response.output_text.delta' ||
+    event.type === 'response.function_call_arguments.delta' ||
+    event.type === 'response.custom_tool_call_input.delta'
+  ) {
     return typeof event.data.delta === 'string' && event.data.delta.length > 0;
   }
   if (event.type !== 'response.output_item.added') return false;
   const item = isObjectRecord(event.data.item) ? event.data.item : undefined;
-  return item?.type === 'function_call';
+  return item?.type === 'function_call' || item?.type === 'custom_tool_call';
 }
 
 function formatEvent(type: string, data: Record<string, unknown>): string {
@@ -271,7 +281,8 @@ export async function qualifyChatGptResponse(
     );
   }
 
-  const timeoutMs = options.timeoutMs ?? CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS;
+  const timeoutMs =
+    options.timeoutMs ?? Math.max(CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS, options.minTimeoutMs ?? 0);
   const maxBufferSize = options.maxBufferSize ?? DEFAULT_REPLAY_BUFFER_SIZE;
   const maxReasoningGraceMs = Math.max(
     CODEX_REASONING_GRACE_MS,

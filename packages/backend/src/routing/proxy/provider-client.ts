@@ -234,14 +234,28 @@ function codexMaxReasoningGraceMs(wireRequestBody: Record<string, unknown>): num
   return undefined;
 }
 
+function codexSilentReasoningMinTimeoutMs(
+  wireRequestBody: Record<string, unknown>,
+): number | undefined {
+  const reasoning = isRecord(wireRequestBody.reasoning) ? wireRequestBody.reasoning : undefined;
+  const effort = typeof reasoning?.effort === 'string' ? reasoning.effort : undefined;
+  if (effort === 'xhigh' || effort === 'max') return 240_000;
+  if (effort === 'high') return 150_000;
+  return undefined;
+}
+
 function codexFetchTimeoutMs(
   endpointKey: string,
   wireRequestBody: Record<string, unknown>,
 ): number {
   if (endpointKey !== 'openai-subscription') return PROVIDER_TIMEOUT_MS;
-  const graceMs = codexMaxReasoningGraceMs(wireRequestBody);
-  if (!graceMs) return PROVIDER_TIMEOUT_MS;
-  return Math.max(PROVIDER_TIMEOUT_MS, graceMs + 90_000);
+  const graceMs = codexMaxReasoningGraceMs(wireRequestBody) ?? 0;
+  const minSemanticMs = codexSilentReasoningMinTimeoutMs(wireRequestBody) ?? 0;
+  if (!graceMs && !minSemanticMs) return PROVIDER_TIMEOUT_MS;
+  return Math.min(
+    360_000,
+    Math.max(PROVIDER_TIMEOUT_MS, Math.max(graceMs + 90_000, minSemanticMs + 60_000)),
+  );
 }
 
 /**
@@ -569,6 +583,10 @@ export class ProviderClient {
         endpointKey === 'openai-subscription'
           ? codexMaxReasoningGraceMs(wireRequestBody)
           : undefined;
+      const minSemanticTimeoutMs =
+        endpointKey === 'openai-subscription'
+          ? codexSilentReasoningMinTimeoutMs(wireRequestBody)
+          : undefined;
       const result = await this.executeFetch(
         url,
         finalHeaders,
@@ -600,6 +618,9 @@ export class ProviderClient {
               ...result,
               response: await qualifyChatGptResponse(response, {
                 downstreamFormat: isResponses ? 'responses' : 'chat-completions',
+                ...(minSemanticTimeoutMs !== undefined
+                  ? { minTimeoutMs: minSemanticTimeoutMs }
+                  : {}),
                 ...(maxReasoningGraceMs !== undefined ? { maxReasoningGraceMs } : {}),
               }),
             }

@@ -847,22 +847,24 @@ export class ProxyFallbackService {
       // does for a first attempt — unless the tier has funded fallback hops,
       // in which case scope 2b keeps the route corpse un-armed (same rule as
       // recordRateLimitCooldown).
-      if (!opts.chainFallbacks?.length) {
-        await this.recordRateLimitCooldownForKey(
-          this.rateLimitCooldownKey({
-            agentId: opts.agentId,
-            authType: opts.authType,
-            provider: opts.provider,
-            providerKeyLabel: opts.providerKeyLabel,
-            model: opts.model,
-          }),
-          retried.response,
-          opts.provider,
-        );
-      } else {
-        this.logger.debug(
-          `Transient 429 on healed retry ${opts.provider}/${opts.model}: route cooldown suppressed — funded fallback available`,
-        );
+      if (retried.response.status === 429) {
+        if (!opts.chainFallbacks?.length) {
+          await this.recordRateLimitCooldownForKey(
+            this.rateLimitCooldownKey({
+              agentId: opts.agentId,
+              authType: opts.authType,
+              provider: opts.provider,
+              providerKeyLabel: opts.providerKeyLabel,
+              model: opts.model,
+            }),
+            retried.response,
+            opts.provider,
+          );
+        } else {
+          this.logger.debug(
+            `Transient 429 on healed retry ${opts.provider}/${opts.model}: route cooldown suppressed — funded fallback available`,
+          );
+        }
       }
       return await this.bufferNonStreamBody(
         { ...retried, attempt, providerCallStarted: true },
@@ -1010,23 +1012,16 @@ export class ProxyFallbackService {
     opts: ForwardProviderOptions,
     response: Response,
   ): Promise<void> {
+    if (response.status !== 429) return;
     // RET-647 (D-2026-11-10-13): a quota-window halt (1310 class) proves only
     // THIS key is drained, so it marks the key dead until the provider's own
     // window flush and NEVER cools the shared route — other keys on the route
     // and the funded fallback stay live, and the key auto-revives at the
     // window reset. Transient 429s keep the route-cooldown treatment below.
-    // A quota halt can only exist on a 429 (parseQuotaHalt ignores other
-    // statuses), so non-429 responses skip the body probe entirely: probing
-    // awaited the response's full stream, which hung the hop on a 200 SSE
-    // that never sends a byte — before warm-up could fail it to the next
-    // fallback route (caught by the stalled-stream specs).
-    const body =
-      response.status === 429
-        ? await response
-            .clone()
-            .text()
-            .catch(() => null)
-        : null;
+    const body = await response
+      .clone()
+      .text()
+      .catch(() => null);
     const halt = body === null ? null : parseQuotaHalt(response.status, body, Date.now());
     if (halt) {
       this.keyQuotaHalts.halt(this.keyHaltRef(opts, opts.apiKey), halt.flushMs);

@@ -537,7 +537,6 @@ describe('ProxyFallbackService.tryFallbacks — failure chain by status code', (
       };
     };
 
-
     it('halts the drained key for the full window, bypassing the 5-minute cap', async () => {
       const halt = JSON.stringify({
         error: { code: 1316, next_flush_time: Date.now() + 40 * 60_000 },
@@ -773,5 +772,37 @@ describe('ProxyFallbackService.tryFallbacks — failure chain by status code', (
     expect(providerClient.forward).not.toHaveBeenCalled();
     expect(result.failures).toHaveLength(1);
     expect(result.failures[0]).toMatchObject({ keyLabel: 'Work', status: 401 });
+  });
+
+  it('does not log a bogus Transient 429 debug line on a 200 OK primary response with chainFallbacks', async () => {
+    providerClient.forward.mockResolvedValueOnce({
+      response: new Response('{"ok":true}', { status: 200 }),
+      isGoogle: false,
+      isAnthropic: false,
+      isChatGpt: false,
+    });
+    const debugSpy = jest.spyOn(
+      (service as unknown as { logger: { debug: jest.Mock } }).logger,
+      'debug',
+    );
+
+    const res = await service.tryForwardToProvider({
+      provider: 'openai',
+      apiKey: 'oauth-token',
+      model: 'gpt-6.3-astra',
+      body,
+      stream: false,
+      sessionKey: 'sess-1',
+      authType: 'subscription',
+      agentId: 'agent-1',
+      tenantId: 'user-1',
+      chainFallbacks: [route('openai', 'gpt-6-luna', 'subscription')],
+    });
+
+    expect(res.response.status).toBe(200);
+    const transient429Calls = debugSpy.mock.calls.filter(([msg]) =>
+      String(msg).includes('Transient 429'),
+    );
+    expect(transient429Calls).toHaveLength(0);
   });
 });

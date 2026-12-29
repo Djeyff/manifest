@@ -81,6 +81,71 @@ describe('qualifyChatGptResponse', () => {
     await expect(response.text()).resolves.toBe(added);
   });
 
+  it('recognizes Codex CLI custom_tool_call and input delta as deliverable output', async () => {
+    const added = event('response.output_item.added', {
+      output_index: 0,
+      item: { type: 'custom_tool_call', call_id: 'call_2', name: 'apply_patch' },
+    });
+
+    const response = await qualifyChatGptResponse(codexResponse(added), {
+      downstreamFormat: 'responses',
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.text()).resolves.toBe(added);
+  });
+
+  it('honors minTimeoutMs for silent encrypted xhigh reasoning without summary deltas', async () => {
+    jest.useFakeTimers();
+    const oldEnv = process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS;
+    process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS = '90000';
+    jest.resetModules();
+    try {
+      const { qualifyChatGptResponse: qualify } = await import('../chatgpt-response-qualifier');
+      const encoder = new TextEncoder();
+      let sent = 0;
+      const source = new Response(
+        new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            if (sent === 0) {
+              sent = 1;
+              controller.enqueue(
+                encoder.encode(event('response.created', { response: { id: 'resp_x' } })),
+              );
+            } else if (sent === 1) {
+              sent = 2;
+              await new Promise((resolve) => setTimeout(resolve, 130_000));
+              controller.enqueue(
+                encoder.encode(
+                  event('response.output_item.added', {
+                    output_index: 0,
+                    item: { type: 'custom_tool_call', call_id: 'c1', name: 'exec_command' },
+                  }),
+                ),
+              );
+              controller.close();
+            }
+          },
+          cancel() {},
+        }),
+        { status: 200 },
+      );
+      const pending = qualify(source, {
+        downstreamFormat: 'responses',
+        minTimeoutMs: 240_000,
+        maxReasoningGraceMs: 180_000,
+      });
+      await jest.advanceTimersByTimeAsync(135_000);
+      const response = await pending;
+      expect(response.status).toBe(200);
+    } finally {
+      if (oldEnv === undefined) delete process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS;
+      else process.env.CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS = oldEnv;
+      jest.useRealTimers();
+      jest.resetModules();
+    }
+  });
+
   it('delivers an empty completed event as an empty assistant message (#3128)', async () => {
     const response = await qualifyChatGptResponse(
       codexResponse(event('response.completed', { response: { output: [] } }), {
