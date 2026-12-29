@@ -157,10 +157,11 @@ export interface WalletReleaseOthersResult {
   skipped: WalletOthersOutcome[];
 }
 
-/** Per-wallet cockpit override switch keys (RET-1069 / RET-1074). */
+/** Per-wallet cockpit override switch keys (RET-1069 / RET-1074 / RET-1448). */
 export const WALLET_OVERRIDE_SWITCHES = [
   'exempt_curfew',
   'exempt_daily_quota',
+  'bypass_peak_hours',
   'ignore_5h_pace',
 ] as const;
 
@@ -193,6 +194,7 @@ export interface WalletOverridesGroup {
 export interface WalletOverridesListResult {
   wallets: WalletOverridesGroup[];
   active: WalletOverrideView[];
+  active_overrides?: Record<string, Partial<Record<WalletOverrideSwitchKey, WalletOverrideView>>>;
   active_count: number;
   published_at: string;
 }
@@ -329,14 +331,11 @@ export async function pauseWallet(
   walletId: string,
   note?: string,
 ): Promise<WalletManualActionResult> {
-  return fetchMutate<WalletManualActionResult>(
-    `/wallets/${encodeURIComponent(walletId)}/pause`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(note ? { note } : {}),
-    },
-  );
+  return fetchMutate<WalletManualActionResult>(`/wallets/${encodeURIComponent(walletId)}/pause`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(note ? { note } : {}),
+  });
 }
 
 /**
@@ -347,14 +346,11 @@ export async function releaseWallet(
   walletId: string,
   note?: string,
 ): Promise<WalletManualActionResult> {
-  return fetchMutate<WalletManualActionResult>(
-    `/wallets/${encodeURIComponent(walletId)}/release`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(note ? { note } : {}),
-    },
-  );
+  return fetchMutate<WalletManualActionResult>(`/wallets/${encodeURIComponent(walletId)}/release`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(note ? { note } : {}),
+  });
 }
 
 /**
@@ -426,10 +422,11 @@ export async function undoWalletOverride(auditId: string): Promise<UndoWalletOve
   );
 }
 
-/** Human-readable label for a cockpit override switch key (RET-1074). */
+/** Human-readable label for a cockpit override switch key (RET-1074 / RET-1448). */
 export function overrideSwitchLabel(switchKey: WalletOverrideSwitchKey): string {
   if (switchKey === 'exempt_curfew') return 'Exempt from curfew';
   if (switchKey === 'exempt_daily_quota') return 'Exempt from daily quota';
+  if (switchKey === 'bypass_peak_hours') return 'Bypass Peak Hours';
   return 'Ignore 5-hour pace';
 }
 
@@ -457,10 +454,7 @@ export function formatOverrideExpiry(
  * The rooms the owner can bind a key in: every room the tenant has a
  * registered key for, plus every room the wallet already has a binding in.
  */
-export function bindingRooms(
-  keys: ProviderKeyView[],
-  bindings: WalletKeyBinding[],
-): string[] {
+export function bindingRooms(keys: ProviderKeyView[], bindings: WalletKeyBinding[]): string[] {
   const rooms = new Set<string>();
   for (const key of keys) if (key.room) rooms.add(key.room);
   for (const binding of bindings) if (binding.room) rooms.add(binding.room);

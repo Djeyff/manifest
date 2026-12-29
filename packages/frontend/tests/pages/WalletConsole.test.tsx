@@ -294,6 +294,21 @@ beforeEach(() => {
             ruling_id: null,
             last_audit_id: null,
           },
+          bypass_peak_hours: {
+            wallet_id: 'w-main',
+            wallet_name: 'MAIN',
+            switch_key: 'bypass_peak_hours',
+            enabled: false,
+            raw_enabled: false,
+            expired: false,
+            expiry_mode: 'manual',
+            expires_at: null,
+            reason: '',
+            updated_at: null,
+            updated_by_user_id: null,
+            ruling_id: null,
+            last_audit_id: null,
+          },
           ignore_5h_pace: {
             wallet_id: 'w-main',
             wallet_name: 'MAIN',
@@ -648,6 +663,21 @@ describe('WalletSettings', () => {
               ruling_id: null,
               last_audit_id: null,
             },
+            bypass_peak_hours: {
+              wallet_id: 'w-main',
+              wallet_name: 'MAIN',
+              switch_key: 'bypass_peak_hours',
+              enabled: false,
+              raw_enabled: false,
+              expired: false,
+              expiry_mode: 'manual',
+              expires_at: null,
+              reason: '',
+              updated_at: null,
+              updated_by_user_id: null,
+              ruling_id: null,
+              last_audit_id: null,
+            },
             ignore_5h_pace: {
               wallet_id: 'w-main',
               wallet_name: 'MAIN',
@@ -696,6 +726,50 @@ describe('WalletSettings', () => {
       expect(screen.getByRole('alertdialog').textContent).toContain(
         'Caution: ignoring 5-hour pace',
       ),
+    );
+  });
+
+  it('toggles Bypass Peak Hours (20:00–10:00 AST) via override API with confirm and Undo (RET-1448)', async () => {
+    mockSetWalletOverride.mockResolvedValue({
+      override: {
+        wallet_id: 'w-main',
+        wallet_name: 'MAIN',
+        switch_key: 'bypass_peak_hours',
+        enabled: true,
+        raw_enabled: true,
+        expired: false,
+        expiry_mode: 'manual',
+        expires_at: null,
+        reason: 'Peak sprint',
+        updated_at: '2026-12-29T23:00:00.000Z',
+        updated_by_user_id: 'u-1',
+        ruling_id: 'D-2026-12-29-01',
+        last_audit_id: 'audit-peak-1',
+      },
+      previous: { enabled: false, expiry_mode: 'manual', expires_at: null, reason: '' },
+      changed: true,
+      audit_id: 'audit-peak-1',
+      undo_token: 'audit-peak-1',
+      ruling: { id: 'D-2026-12-29-01', minted_at: '2026-12-29T23:00:00.000Z', persisted: true },
+    });
+
+    const { container } = render(() => <WalletSettings />);
+    await waitFor(() =>
+      expect(container.querySelector('#expiry-w-main-bypass_peak_hours')).not.toBeNull(),
+    );
+    expect(container.textContent).toContain('20:00–10:00 AST');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Turn on Bypass Peak Hours' }));
+    await waitFor(() => expect(screen.getByRole('alertdialog')).toBeDefined());
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm enable' }));
+
+    await waitFor(() =>
+      expect(mockSetWalletOverride).toHaveBeenCalledWith('w-main', 'bypass_peak_hours', {
+        enabled: true,
+        expiry_mode: 'manual',
+        expires_at: null,
+        reason: undefined,
+      }),
     );
   });
 });
@@ -810,5 +884,35 @@ describe('DailyProgress', () => {
     render(() => <DailyProgress />);
     await waitFor(() => expect(screen.getByText('Owner only')).toBeDefined());
     expect(mockGetDailyProgress).not.toHaveBeenCalled();
+  });
+
+  it('renders independent per-wallet pace gear badges (Cruise and Conserve simultaneously, RET-1448)', async () => {
+    mockGetDailyProgress.mockResolvedValue({
+      ...progressResponse,
+      blocks: [
+        {
+          ...progressResponse.blocks[0],
+          wallet_id: 'w-alibaba',
+          name: 'ALIBABA',
+          display_name: 'ALIBABA (Alibaba)',
+          expected_left_pct: 42.86,
+          margin_pct: 37.14,
+          pace_gear: 'cruise',
+        },
+        {
+          ...progressResponse.blocks[0],
+          wallet_id: 'w-openai',
+          name: 'OPENAI',
+          display_name: 'OPENAI (OpenAI)',
+          expected_left_pct: 42.86,
+          margin_pct: -27.86,
+          pace_gear: 'conserve',
+        },
+      ],
+    });
+    const { container } = render(() => <DailyProgress />);
+    await waitFor(() => expect(container.textContent).toContain('ALIBABA (Alibaba)'));
+    expect(container.textContent).toContain('Cruise');
+    expect(container.textContent).toContain('Conserve');
   });
 });

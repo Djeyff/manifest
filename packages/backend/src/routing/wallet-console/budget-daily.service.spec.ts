@@ -1,8 +1,9 @@
 import { mkdtempSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { BudgetDailyService } from './budget-daily.service';
+import { BudgetDailyService, computeWalletPaceGear } from './budget-daily.service';
 import { WalletConsoleService } from './wallet-console.service';
+import { WalletOverridesService } from './wallet-overrides.service';
 
 const TENANT = 'tenant-1';
 const OWNER = 'user-1';
@@ -181,5 +182,179 @@ describe('BudgetDailyService (RET-720)', () => {
     expect(daily.available).toBe(false);
     expect(daily.unavailable_reason).toBeTruthy();
     expect(daily.accounts.length).toBe(0);
+  });
+
+  it('attaches expected_left_pct, margin_pct, and pace_gear strictly independently per wallet (RET-1448)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ret1448-ration-'));
+    const file = join(dir, 'ration.json');
+    writeFileSync(
+      file,
+      JSON.stringify({
+        updated_at: 1795286724.0,
+        last_status: {
+          at: '2026-12-29T18:00:00Z',
+          accounts: {
+            alibaba: {
+              acct_keys: ['ALI'],
+              spent_week_pct: 20,
+              decision: {
+                account: 'alibaba',
+                allow: true,
+                halt: false,
+                day_number: 5,
+                weekly_headroom_pct: 80,
+                reasons: [],
+              },
+            },
+            openai: {
+              acct_keys: ['OAI'],
+              spent_week_pct: 85,
+              decision: {
+                account: 'openai',
+                allow: true,
+                halt: false,
+                day_number: 5,
+                weekly_headroom_pct: 15,
+                reasons: [],
+              },
+            },
+          },
+        },
+      }),
+      'utf8',
+    );
+    process.env.MANIFEST_RET670_RATION_FILE = file;
+
+    const service = new BudgetDailyService(
+      fakeConsole([
+        { id: 'w-alibaba', name: 'ALIBABA', label: 'ALI' },
+        { id: 'w-openai', name: 'OPENAI', label: 'OAI' },
+      ]),
+    );
+    const daily = await service.daily(TENANT, OWNER);
+    const alibaba = daily.wallets.find((w) => w.wallet_id === 'w-alibaba')!;
+    const openai = daily.wallets.find((w) => w.wallet_id === 'w-openai')!;
+
+    expect(alibaba.expected_left_pct).toBe(42.86);
+    expect(alibaba.margin_pct).toBe(37.14);
+    expect(alibaba.pace_gear).toBe('cruise');
+
+    expect(openai.expected_left_pct).toBe(42.86);
+    expect(openai.margin_pct).toBe(-27.86);
+    expect(openai.pace_gear).toBe('conserve');
+  });
+
+  it('forces cruise only for a wallet with active exempt_daily_quota without affecting other wallets (RET-1448)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ret1448-exempt-'));
+    const file = join(dir, 'ration.json');
+    writeFileSync(
+      file,
+      JSON.stringify({
+        updated_at: 1795286724.0,
+        last_status: {
+          at: '2026-12-29T18:00:00Z',
+          accounts: {
+            alibaba: {
+              acct_keys: ['ALI'],
+              decision: { account: 'alibaba', day_number: 5, weekly_headroom_pct: 20 },
+            },
+            openai: {
+              acct_keys: ['OAI'],
+              decision: { account: 'openai', day_number: 5, weekly_headroom_pct: 20 },
+            },
+          },
+        },
+      }),
+      'utf8',
+    );
+    process.env.MANIFEST_RET670_RATION_FILE = file;
+
+    const fakeOverrides = {
+      listOverrides: jest.fn(async () => ({
+        wallets: [],
+        active: [
+          {
+            wallet_id: 'w-alibaba',
+            wallet_name: 'ALIBABA',
+            switch_key: 'exempt_daily_quota',
+            enabled: true,
+          },
+        ],
+        active_overrides: {},
+        active_count: 1,
+        published_at: '2026-12-29T18:00:00Z',
+      })),
+    } as unknown as WalletOverridesService;
+
+    const service = new BudgetDailyService(
+      fakeConsole([
+        { id: 'w-alibaba', name: 'ALIBABA', label: 'ALI' },
+        { id: 'w-openai', name: 'OPENAI', label: 'OAI' },
+      ]),
+      fakeOverrides,
+    );
+    const daily = await service.daily(TENANT, OWNER);
+    expect(daily.wallets.find((w) => w.wallet_id === 'w-alibaba')?.pace_gear).toBe('cruise');
+    expect(daily.wallets.find((w) => w.wallet_id === 'w-openai')?.pace_gear).toBe('conserve');
+  });
+});
+
+describe('computeWalletPaceGear (RET-1448)', () => {
+  it('computes cruise, normal, and conserve accurately and guards totalDays <= 0', () => {
+    const alibaba = computeWalletPaceGear({
+      actualLeftPct: 75,
+      remainingDays: 3,
+      totalDays: 7,
+      exemptDailyQuota: false,
+    });
+    expect(alibaba).toEqual({
+      expected_left_pct: 42.86,
+      margin_pct: 32.14,
+      pace_gear: 'cruise',
+    });
+
+    const openai = computeWalletPaceGear({
+      actualLeftPct: 25,
+      remainingDays: 3,
+      totalDays: 7,
+      exemptDailyQuota: false,
+    });
+    expect(openai).toEqual({
+      expected_left_pct: 42.86,
+      margin_pct: -17.86,
+      pace_gear: 'conserve',
+    });
+
+    const normal = computeWalletPaceGear({
+      actualLeftPct: 45,
+      remainingDays: 3,
+      totalDays: 7,
+      exemptDailyQuota: false,
+    });
+    expect(normal).toEqual({
+      expected_left_pct: 42.86,
+      margin_pct: 2.14,
+      pace_gear: 'normal',
+    });
+
+    const exempt = computeWalletPaceGear({
+      actualLeftPct: 10,
+      remainingDays: 5,
+      totalDays: 7,
+      exemptDailyQuota: true,
+    });
+    expect(exempt.pace_gear).toBe('cruise');
+
+    const zeroDays = computeWalletPaceGear({
+      actualLeftPct: 50,
+      remainingDays: 2,
+      totalDays: 0,
+      exemptDailyQuota: false,
+    });
+    expect(zeroDays).toEqual({
+      expected_left_pct: 0,
+      margin_pct: 50,
+      pace_gear: 'cruise',
+    });
   });
 });

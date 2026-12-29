@@ -131,6 +131,9 @@ export interface AllowanceEngineView {
   enforce_tick_at: string | null;
 }
 
+/** Independent per-wallet pace gear (RET-1448). */
+export type WalletPaceGear = 'cruise' | 'normal' | 'conserve';
+
 /**
  * One wallet's day line as the governor decided it — the balancer's unit.
  * Every field is server-computed; the page renders them verbatim.
@@ -176,6 +179,10 @@ export interface DayLineView {
   /** Provider-own windows for this wallet. */
   five_h: WindowHeadroom;
   weekly: WindowHeadroom;
+  /** Independent per-wallet pace gear (RET-1448). */
+  expected_left_pct?: number | null;
+  margin_pct?: number | null;
+  pace_gear?: WalletPaceGear | null;
 }
 
 export interface LoadBalancerCard {
@@ -192,7 +199,15 @@ export interface LoadBalancerCard {
   weekly: { pct_left: number; resets_label?: string | null };
   priority: number;
   priority_hint?: string | null;
-  provider_state: { label: string; tone: 'ok' | 'warn' | 'danger' | 'neutral'; detail?: string | null };
+  provider_state: {
+    label: string;
+    tone: 'ok' | 'warn' | 'danger' | 'neutral';
+    detail?: string | null;
+  };
+  /** Independent per-wallet pace gear (RET-1448). */
+  expected_left_pct?: number | null;
+  margin_pct?: number | null;
+  pace_gear?: WalletPaceGear | null;
 }
 
 export interface LoadBalancerResponse {
@@ -266,6 +281,10 @@ export interface ProgressBlock {
   day_start_utc: string | null;
   anchor_note: string | null;
   anchor_stale: boolean;
+  /** Independent per-wallet pace gear (RET-1448). */
+  expected_left_pct?: number | null;
+  margin_pct?: number | null;
+  pace_gear?: WalletPaceGear | null;
 }
 
 export interface BurnMeter {

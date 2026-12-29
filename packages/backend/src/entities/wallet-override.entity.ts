@@ -4,10 +4,11 @@ import { timestampType, timestampDefault } from '../common/utils/postgres-sql';
 /**
  * Per-wallet cockpit override switches (RET-1069).
  *
- * Three governed switches per wallet:
+ * Four governed switches per wallet:
  *   - `exempt_curfew`:      bypass overnight curfew (00:30–06:05 SDQ)
  *   - `exempt_daily_quota`: remove daily ration cap (5h pace still holds unless ignored)
  *   - `ignore_5h_pace`:     allow burning into the 5h safety tail (provider hard cap still binds)
+ *   - `bypass_peak_hours`:  bypass peak-hour throttle (20:00–10:00 AST)
  *
  * CONTRACT with the host publisher / governor lane (RET-1072):
  *   - One current-state row per (wallet_id, switch_key).
@@ -18,15 +19,12 @@ export const WALLET_OVERRIDE_SWITCHES = [
   'exempt_curfew',
   'exempt_daily_quota',
   'ignore_5h_pace',
+  'bypass_peak_hours',
 ] as const;
 
 export type WalletOverrideSwitchKey = (typeof WALLET_OVERRIDE_SWITCHES)[number];
 
-export const WALLET_OVERRIDE_EXPIRY_MODES = [
-  'manual',
-  'next_curfew',
-  'until_timestamp',
-] as const;
+export const WALLET_OVERRIDE_EXPIRY_MODES = ['manual', 'next_curfew', 'until_timestamp'] as const;
 
 export type WalletOverrideExpiryMode = (typeof WALLET_OVERRIDE_EXPIRY_MODES)[number];
 
@@ -36,7 +34,7 @@ export class WalletOverride {
   @PrimaryColumn('varchar')
   wallet_id!: string;
 
-  /** 'exempt_curfew' | 'exempt_daily_quota' | 'ignore_5h_pace'. */
+  /** 'exempt_curfew' | 'exempt_daily_quota' | 'ignore_5h_pace' | 'bypass_peak_hours'. */
   @PrimaryColumn('text')
   switch_key!: string;
 

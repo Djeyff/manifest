@@ -2,10 +2,7 @@ import { BadRequestException, ForbiddenException, NotFoundException } from '@nes
 import { Wallet } from '../../entities/wallet.entity';
 import { DecisionLedgerService } from './decision-ledger.service';
 import { WalletConsoleService } from './wallet-console.service';
-import {
-  WalletOverridesService,
-  computeNextCurfewIso,
-} from './wallet-overrides.service';
+import { WalletOverridesService, computeNextCurfewIso } from './wallet-overrides.service';
 
 interface RepoHarness<T> {
   rows: T[];
@@ -117,18 +114,21 @@ describe('WalletOverridesService (RET-1069)', () => {
     );
   });
 
-  it('lists all 3 switches per wallet defaulted OFF and active_count=0 initially', async () => {
+  it('lists all 4 switches per wallet defaulted OFF and active_count=0 initially', async () => {
     const { service } = buildHarness();
     const res = await service.listOverrides('t-1', 'owner-1', new Date('2026-12-11T03:00:00.000Z'));
     expect(res.active_count).toBe(0);
     expect(res.active).toEqual([]);
+    expect(res.active_overrides).toEqual({});
     expect(res.wallets).toHaveLength(2);
     expect(Object.keys(res.wallets[0].switches)).toEqual([
       'exempt_curfew',
       'exempt_daily_quota',
       'ignore_5h_pace',
+      'bypass_peak_hours',
     ]);
     expect(res.wallets[0].switches.exempt_curfew.enabled).toBe(false);
+    expect(res.wallets[0].switches.bypass_peak_hours.enabled).toBe(false);
   });
 
   it('sets an override with next_curfew expiry, writes audit + ruling, and returns undo_token', async () => {
@@ -153,7 +153,7 @@ describe('WalletOverridesService (RET-1069)', () => {
     expect(res.undo_token).toBe(res.audit_id);
     expect(res.ruling?.id).toBe('D-2026-12-11-01');
     expect(auditRepo.rows).toHaveLength(1);
-    expect((ledger.mint as jest.Mock)).toHaveBeenCalledTimes(1);
+    expect(ledger.mint as jest.Mock).toHaveBeenCalledTimes(1);
 
     // Identical write is a no-op (no duplicate audit or ruling).
     const noop = await service.setOverride(
@@ -277,11 +277,70 @@ describe('WalletOverridesService (RET-1069)', () => {
     ).rejects.toThrow(BadRequestException);
 
     await expect(
-      service.setOverride('t-1', 'owner-1', 'missing-wallet', 'exempt_curfew', { enabled: true }, now),
+      service.setOverride(
+        't-1',
+        'owner-1',
+        'missing-wallet',
+        'exempt_curfew',
+        { enabled: true },
+        now,
+      ),
     ).rejects.toThrow(NotFoundException);
 
     await expect(
       service.undoOverride('t-1', 'owner-1', '00000000-0000-0000-0000-000000000000', now),
     ).rejects.toThrow(NotFoundException);
+  });
+
+  it('persists bypass_peak_hours, exposes overrides.active_overrides.alibaba.bypass_peak_hours, and fails closed on expiry (RET-1448)', async () => {
+    const { service, walletRepo } = buildHarness();
+    walletRepo.rows.push(
+      Object.assign(new Wallet(), {
+        id: 'w-alibaba',
+        tenant_id: 't-1',
+        name: 'ALIBABA',
+        color: '#f97316',
+      }) as unknown as Record<string, unknown>,
+    );
+
+    const setRes = await service.setOverride(
+      't-1',
+      'owner-1',
+      'w-alibaba',
+      'bypass_peak_hours',
+      {
+        enabled: true,
+        expiry_mode: 'until_timestamp',
+        expires_at: '2026-12-11T14:00:00.000Z',
+        reason: 'Peak window sprint (20:00–10:00 AST)',
+      },
+      new Date('2026-12-11T03:00:00.000Z'),
+    );
+    expect(setRes.changed).toBe(true);
+    expect(setRes.override.switch_key).toBe('bypass_peak_hours');
+    expect(setRes.override.enabled).toBe(true);
+    expect(setRes.undo_token).toBeTruthy();
+
+    const beforeExpiry = await service.listOverrides(
+      't-1',
+      'owner-1',
+      new Date('2026-12-11T10:00:00.000Z'),
+    );
+    expect(beforeExpiry.active_count).toBe(1);
+    expect(beforeExpiry.active_overrides.alibaba?.bypass_peak_hours?.enabled).toBe(true);
+    expect(beforeExpiry.active_overrides.alibaba?.bypass_peak_hours?.expires_at).toBe(
+      '2026-12-11T14:00:00.000Z',
+    );
+
+    const afterExpiry = await service.listOverrides(
+      't-1',
+      'owner-1',
+      new Date('2026-12-11T14:00:01.000Z'),
+    );
+    expect(afterExpiry.active_count).toBe(0);
+    expect(afterExpiry.active_overrides.alibaba?.bypass_peak_hours).toBeUndefined();
+    const aliGroup = afterExpiry.wallets.find((w) => w.wallet_id === 'w-alibaba')!;
+    expect(aliGroup.switches.bypass_peak_hours.enabled).toBe(false);
+    expect(aliGroup.switches.bypass_peak_hours.expired).toBe(true);
   });
 });

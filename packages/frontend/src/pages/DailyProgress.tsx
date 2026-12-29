@@ -5,6 +5,7 @@ import {
   getDailyProgress,
   getWalletConsoleAccess,
   type ProgressBlock,
+  type WalletPaceGear,
 } from '../services/api/wallet-console';
 import {
   AskCrew,
@@ -33,6 +34,12 @@ function paceLabel(pace: ProgressBlock['pace']): string {
   if (pace === 'ahead') return 'ahead';
   if (pace === 'behind') return 'behind';
   return 'on pace';
+}
+
+function paceGearBadge(gear: WalletPaceGear): { label: string; tone: 'ok' | 'info' | 'warn' } {
+  if (gear === 'cruise') return { label: 'Cruise', tone: 'ok' };
+  if (gear === 'conserve') return { label: 'Conserve', tone: 'warn' };
+  return { label: 'Normal', tone: 'info' };
 }
 
 export default function DailyProgress() {
@@ -133,9 +140,9 @@ export default function DailyProgress() {
             <>
               <Callout>
                 <b>The arithmetic is the interface.</b> Every bar shows <i>used</i> against{' '}
-                <i>allowed</i>, and <i>allowed</i> is always spelled out with the governor's own terms
-                — never a bare percentage, never a number the owner has to trust. The vertical marker
-                is where the day is projected to land at reset.
+                <i>allowed</i>, and <i>allowed</i> is always spelled out with the governor's own
+                terms — never a bare percentage, never a number the owner has to trust. The vertical
+                marker is where the day is projected to land at reset.
               </Callout>
 
               <Show when={data().available === false}>
@@ -151,34 +158,46 @@ export default function DailyProgress() {
                   const used = () => block.used_pct;
                   const allow = () => block.still_allowed_pct;
                   const floor = () => block.floor_pct;
-                  const unused = () =>
-                    Math.max(0, 100 - used() - allow() - floor());
+                  const unused = () => Math.max(0, 100 - used() - allow() - floor());
                   return (
                     <div class="wc-progress-block">
                       <div class="wc-progress-block__head">
                         <div>
                           <div class="wc-lb-card__name">
-                            <WalletChip tone={block.color}>
-                              {block.display_name}
-                            </WalletChip>
+                            <WalletChip tone={block.color}>{block.display_name}</WalletChip>
                           </div>
                           <div class="wc-note" style="margin-top:4px">
                             <Show
                               when={block.account}
                               fallback={
-                                <span>
-                                  No governor account is mapped to this wallet yet.
-                                </span>
+                                <span>No governor account is mapped to this wallet yet.</span>
                               }
                             >
                               <span>
-                                Account {block.account} · {block.day_label ?? 'day window unknown'} ·{' '}
-                                {block.reset_hint ?? ''}
+                                Account {block.account} · {block.day_label ?? 'day window unknown'}{' '}
+                                · {block.reset_hint ?? ''}
                               </span>
                             </Show>
                           </div>
                         </div>
                         <div class="wc-progress-block__badges">
+                          <Show when={block.pace_gear}>
+                            {(gear) => {
+                              const badge = paceGearBadge(gear());
+                              return (
+                                <span
+                                  title={
+                                    typeof block.expected_left_pct === 'number' &&
+                                    typeof block.margin_pct === 'number'
+                                      ? `Expected ${block.expected_left_pct.toFixed(1)}% left · margin ${block.margin_pct >= 0 ? '+' : ''}${block.margin_pct.toFixed(1)}%`
+                                      : undefined
+                                  }
+                                >
+                                  <Pill tone={badge.tone}>{badge.label}</Pill>
+                                </span>
+                              );
+                            }}
+                          </Show>
                           <Show when={block.published}>
                             <span class={`wc-pace wc-pace--${block.pace}`}>
                               {paceLabel(block.pace)}
@@ -214,7 +233,10 @@ export default function DailyProgress() {
                             role="img"
                             aria-label={`${block.display_name}: ${used().toFixed(1)} percent used of ${block.allowed_pct.toFixed(1)} percent allowed; projected to land at ${block.projected_pct.toFixed(1)} percent at reset, which is ${paceLabel(block.pace)}.`}
                           >
-                            <div class="wc-stack-bar__seg wc-stack-bar__seg--used" style={`width:${used()}%`} />
+                            <div
+                              class="wc-stack-bar__seg wc-stack-bar__seg--used"
+                              style={`width:${used()}%`}
+                            />
                             <div
                               class="wc-stack-bar__seg wc-stack-bar__seg--allow"
                               style={`width:${allow()}%`}
@@ -239,7 +261,10 @@ export default function DailyProgress() {
                               used today ({used().toFixed(1)}%)
                             </span>
                             <span class="wc-legend__item">
-                              <span class="wc-legend__swatch" style="background:hsl(var(--bar-output))" />
+                              <span
+                                class="wc-legend__swatch"
+                                style="background:hsl(var(--bar-output))"
+                              />
                               still allowed today ({allow().toFixed(1)}%)
                             </span>
                             <span class="wc-legend__item">
@@ -268,7 +293,9 @@ export default function DailyProgress() {
                           <section class="wc-panel">
                             <div class="wc-panel__title">
                               Provider-own burn{' '}
-                              <span class="sub">the provider's own windows, read by the gateway</span>
+                              <span class="sub">
+                                the provider's own windows, read by the gateway
+                              </span>
                             </div>
                             <Kv
                               k="5h window left"
@@ -278,10 +305,7 @@ export default function DailyProgress() {
                                   : `${block.five_h.pct_left.toFixed(1)}%`
                               }
                             />
-                            <Kv
-                              k="5h resets"
-                              v={block.five_h.resets_label ?? 'not published'}
-                            />
+                            <Kv k="5h resets" v={block.five_h.resets_label ?? 'not published'} />
                             <Kv
                               k="Weekly left"
                               v={
@@ -398,7 +422,13 @@ export default function DailyProgress() {
                         role="img"
                         aria-label={`Burn meter: recommended lane concurrency ${data().burn.recommended} of a target band of ${data().burn.target_band}, with ${data().burn.quota_headroom_pct} percent of quota headroom remaining.`}
                       >
-                        <svg class="wc-gauge__svg" width="108" height="108" viewBox="0 0 108 108" aria-hidden="true">
+                        <svg
+                          class="wc-gauge__svg"
+                          width="108"
+                          height="108"
+                          viewBox="0 0 108 108"
+                          aria-hidden="true"
+                        >
                           <circle class="wc-gauge__track" cx="54" cy="54" r="45" />
                           <circle
                             class="wc-gauge__arc"
@@ -426,13 +456,13 @@ export default function DailyProgress() {
                       </div>
                     </div>
                     <Callout tone="warn">
-                      The gauge <b>proposes</b> the lane count — it never moves a lane by itself; the
-                      crew (or the governor, once armed) applies.
+                      The gauge <b>proposes</b> the lane count — it never moves a lane by itself;
+                      the crew (or the governor, once armed) applies.
                     </Callout>
                     <p class="wc-note">
-                      When headroom is <b>above 90%</b> the gauge proposes the top of the band. Below{' '}
-                      <b>60%</b> it proposes the floor of the band, never fewer, so a line never
-                      starves.
+                      When headroom is <b>above 90%</b> the gauge proposes the top of the band.
+                      Below <b>60%</b> it proposes the floor of the band, never fewer, so a line
+                      never starves.
                     </p>
                   </section>
 
@@ -440,7 +470,8 @@ export default function DailyProgress() {
                     {(strip) => (
                       <section class="wc-panel">
                         <div class="wc-panel__title">
-                          14-day burn vs plan <span class="sub">MAIN · daily spend against daily allowance</span>
+                          14-day burn vs plan{' '}
+                          <span class="sub">MAIN · daily spend against daily allowance</span>
                         </div>
                         <div class="wc-day-strip">
                           <For each={strip()}>
@@ -463,7 +494,10 @@ export default function DailyProgress() {
                             under allowance
                           </span>
                           <span class="wc-legend__item">
-                            <span class="wc-legend__swatch" style="background:hsl(var(--warning))" />
+                            <span
+                              class="wc-legend__swatch"
+                              style="background:hsl(var(--warning))"
+                            />
                             over allowance
                           </span>
                           <span class="wc-legend__item">
@@ -482,7 +516,8 @@ export default function DailyProgress() {
                 <div>
                   <section class="wc-panel">
                     <div class="wc-panel__title">
-                      Weekly burn vs plan <span class="sub">4 weeks · % of weekly allowance burned per day</span>
+                      Weekly burn vs plan{' '}
+                      <span class="sub">4 weeks · % of weekly allowance burned per day</span>
                     </div>
                     <div class="wc-heat-grid">
                       <span />
@@ -517,10 +552,7 @@ export default function DailyProgress() {
                     </div>
                     <div class="wc-heat-legend">
                       <span class="wc-heat-legend__item">
-                        <span
-                          class="wc-heat-legend__swatch"
-                          style="background:hsl(var(--muted))"
-                        />
+                        <span class="wc-heat-legend__swatch" style="background:hsl(var(--muted))" />
                         under
                       </span>
                       <span class="wc-heat-legend__item">
@@ -566,8 +598,8 @@ export default function DailyProgress() {
                       }}
                     />
                     <p class="wc-note">
-                      One tap files a needs-you card against this wallet and posts it to the crew lane.
-                      Nothing here changes the live line until the crew answers.
+                      One tap files a needs-you card against this wallet and posts it to the crew
+                      lane. Nothing here changes the live line until the crew answers.
                     </p>
                   </section>
 

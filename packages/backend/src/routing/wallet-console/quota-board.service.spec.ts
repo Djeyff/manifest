@@ -109,4 +109,87 @@ describe('QuotaBoardService (RET-720)', () => {
     expect(board.wallets[0].halted).toBe(true);
     expect(board.wallets[0].keys[0].halted).toBe(true);
   });
+
+  it('computes independent pace_gear per wallet (Alibaba cruise while OpenAI conserve, RET-1448)', async () => {
+    const now = Date.now();
+    const inThreeDays = new Date(now + 3 * 24 * 60 * 60 * 1000).toISOString();
+    const quota = fakeQuota({
+      labels: {
+        ALI: {
+          label: 'ALI',
+          five_h_pct_left: 90,
+          weekly_pct_left: 80,
+          five_h_reset_at: null,
+          weekly_reset_at: inThreeDays,
+          plan_level: 'pro',
+          subscription_status: 'active',
+          seen_at: new Date(now).toISOString(),
+          error: null,
+        },
+        OAI: {
+          label: 'OAI',
+          five_h_pct_left: 20,
+          weekly_pct_left: 15,
+          five_h_reset_at: null,
+          weekly_reset_at: inThreeDays,
+          plan_level: 'pro',
+          subscription_status: 'active',
+          seen_at: new Date(now).toISOString(),
+          error: null,
+        },
+      },
+    });
+    const consoleSvc = {
+      assertOwner: jest.fn(async () => undefined),
+      listWallets: jest.fn(async () => [
+        {
+          wallet: {
+            id: 'w-alibaba',
+            name: 'ALIBABA',
+            color: 'amber',
+            member_keys: [{ tenant_provider_id: 'tp-ali', label: 'ALI', provider: 'alibaba' }],
+          },
+          settings: {
+            wallet_id: 'w-alibaba',
+            tenant_id: TENANT,
+            drain_day_enabled: false,
+            priority: 100,
+            parked: false,
+            kill_switch_fallback: false,
+            daily_lines: null,
+            updated_at: new Date(now).toISOString(),
+            updated_by_user_id: OWNER,
+          },
+        },
+        {
+          wallet: {
+            id: 'w-openai',
+            name: 'OPENAI',
+            color: 'emerald',
+            member_keys: [{ tenant_provider_id: 'tp-oai', label: 'OAI', provider: 'openai' }],
+          },
+          settings: {
+            wallet_id: 'w-openai',
+            tenant_id: TENANT,
+            drain_day_enabled: false,
+            priority: 200,
+            parked: false,
+            kill_switch_fallback: false,
+            daily_lines: null,
+            updated_at: new Date(now).toISOString(),
+            updated_by_user_id: OWNER,
+          },
+        },
+      ]),
+    } as unknown as WalletConsoleService;
+
+    const service = new QuotaBoardService(quota as never, consoleSvc);
+    const board = await service.board(TENANT, OWNER);
+    const alibaba = board.wallets.find((w) => w.wallet_id === 'w-alibaba')!;
+    const openai = board.wallets.find((w) => w.wallet_id === 'w-openai')!;
+    expect(alibaba.pace_gear).toBe('cruise');
+    expect(openai.pace_gear).toBe('conserve');
+    expect(alibaba.margin_pct).toBeGreaterThanOrEqual(8);
+    expect(openai.margin_pct).toBeLessThan(-5);
+  });
 });

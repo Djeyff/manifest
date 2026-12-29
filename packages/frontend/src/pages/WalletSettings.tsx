@@ -98,6 +98,10 @@ const OVERRIDE_SWITCH_META: Record<
     title: 'Exempt from daily quota',
     description: 'Remove the daily ration cap for this wallet (5-hour window pace still holds).',
   },
+  bypass_peak_hours: {
+    title: 'Bypass Peak Hours',
+    description: 'Keep this wallet drawing during peak-hour throttle windows (20:00–10:00 AST).',
+  },
   ignore_5h_pace: {
     title: 'Ignore 5-hour pace',
     description: 'Allow burning into the 5-hour safety tail (hard provider 429 cap still binds).',
@@ -323,7 +327,9 @@ export default function WalletSettings() {
     try {
       if (action.kind === 'pause') {
         const res = await pauseWallet(action.walletId, note);
-        const flipped = res.keys_flipped.length ? res.keys_flipped.join(', ') : 'none (already paused)';
+        const flipped = res.keys_flipped.length
+          ? res.keys_flipped.join(', ')
+          : 'none (already paused)';
         const ruling = res.ruling?.id ? ` · ruling ${res.ruling.id}` : '';
         setStatus({
           tone: 'ok',
@@ -331,7 +337,9 @@ export default function WalletSettings() {
         });
       } else if (action.kind === 'release') {
         const res = await releaseWallet(action.walletId, note);
-        const flipped = res.keys_flipped.length ? res.keys_flipped.join(', ') : 'none (already active)';
+        const flipped = res.keys_flipped.length
+          ? res.keys_flipped.join(', ')
+          : 'none (already active)';
         const ruling = res.ruling?.id ? ` · ruling ${res.ruling.id}` : '';
         setStatus({
           tone: 'ok',
@@ -349,7 +357,8 @@ export default function WalletSettings() {
         const res = await setWalletOverride(action.walletId, action.switchKey, {
           enabled: action.nextEnabled,
           expiry_mode: action.nextEnabled ? action.expiryMode : 'manual',
-          expires_at: action.nextEnabled && action.expiryMode === 'until_timestamp' ? expiresAt : null,
+          expires_at:
+            action.nextEnabled && action.expiryMode === 'until_timestamp' ? expiresAt : null,
           reason: note,
         });
         const label = overrideSwitchLabel(action.switchKey);
@@ -477,7 +486,11 @@ export default function WalletSettings() {
                 )
               }
             >
-              <div class="wc-override-banner" role="region" aria-label="Active overrides and wallet stops">
+              <div
+                class="wc-override-banner"
+                role="region"
+                aria-label="Active overrides and wallet stops"
+              >
                 <div class="wc-override-banner__text">
                   <Show when={(data().overrides?.active_count ?? 0) > 0}>
                     <div>
@@ -685,7 +698,11 @@ export default function WalletSettings() {
                                   ? `Confirm ${act.nextEnabled ? 'enable' : 'disable'}`
                                   : 'Confirm pause others';
                           return (
-                            <div class="wc-confirm-box" role="alertdialog" aria-label={confirmLabel}>
+                            <div
+                              class="wc-confirm-box"
+                              role="alertdialog"
+                              aria-label={confirmLabel}
+                            >
                               <p class="wc-confirm-box__text">{explanation}</p>
                               <div class="wc-confirm-box__row">
                                 <input
@@ -788,7 +805,9 @@ export default function WalletSettings() {
                                       }
                                     >
                                       <option value="manual">Until I turn it off</option>
-                                      <option value="next_curfew">Until next curfew (00:30 AST)</option>
+                                      <option value="next_curfew">
+                                        Until next curfew (00:30 AST)
+                                      </option>
                                       <option value="until_timestamp">Custom timestamp</option>
                                     </select>
                                     <Show when={expDraft().mode === 'until_timestamp'}>
@@ -811,6 +830,7 @@ export default function WalletSettings() {
                                     <button
                                       type="button"
                                       class={isOn() ? 'pq-btn' : 'pq-btn pq-btn--primary'}
+                                      title={meta.description}
                                       disabled={acting() !== null}
                                       onClick={() =>
                                         openConfirm({
@@ -851,7 +871,8 @@ export default function WalletSettings() {
                             }
                           />
                           <span class="wc-field__hint" id={`base-hint-${entry.wallet.id}`}>
-                            % of the weekly pool allowed per ration day. Empty leaves the server value.
+                            % of the weekly pool allowed per ration day. Empty leaves the server
+                            value.
                           </span>
                         </div>
 
@@ -941,7 +962,8 @@ export default function WalletSettings() {
 
                       <div class="wc-panel" aria-labelledby={`keys-${entry.wallet.id}`}>
                         <div class="wc-panel__title" id={`keys-${entry.wallet.id}`}>
-                          Key bindings <span class="sub">which registered key serves each room</span>
+                          Key bindings{' '}
+                          <span class="sub">which registered key serves each room</span>
                         </div>
                         <Show
                           when={rooms().length > 0}
@@ -960,7 +982,10 @@ export default function WalletSettings() {
                                 'not bound';
                               return (
                                 <div>
-                                  <label class="wc-field__label" for={`binding-${entry.wallet.id}-${room}`}>
+                                  <label
+                                    class="wc-field__label"
+                                    for={`binding-${entry.wallet.id}-${room}`}
+                                  >
                                     {room} room
                                   </label>
                                   <select
@@ -986,8 +1011,8 @@ export default function WalletSettings() {
                                     class="wc-field__hint"
                                     id={`binding-hint-${entry.wallet.id}-${room}`}
                                   >
-                                    Currently {boundLabel()}. Saving replaces this wallet's keys with
-                                    exactly the ones selected here.
+                                    Currently {boundLabel()}. Saving replaces this wallet's keys
+                                    with exactly the ones selected here.
                                   </span>
                                 </div>
                               );
@@ -1025,10 +1050,13 @@ export default function WalletSettings() {
                           </div>
                         </Show>
                         <p class="wc-note">
-                          <Pill tone="neutral">{entry.settings.rollover_enabled ? 'rollover on' : 'rollover off'}</Pill>
-                          {' '}
                           <Pill tone="neutral">
-                            {entry.settings.cross_class_pause ? 'cross-class pause on' : 'cross-class pause off'}
+                            {entry.settings.rollover_enabled ? 'rollover on' : 'rollover off'}
+                          </Pill>{' '}
+                          <Pill tone="neutral">
+                            {entry.settings.cross_class_pause
+                              ? 'cross-class pause on'
+                              : 'cross-class pause off'}
                           </Pill>
                           {entry.settings.updated_at ? (
                             <span class="wc-note"> · last change {entry.settings.updated_at}</span>
