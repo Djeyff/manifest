@@ -409,6 +409,22 @@ describe('ProxyController', () => {
     ]);
 
     const res = await controller.models(mockRequest({}) as never, 'true', undefined, 'true');
+    const bare = res.data.find((m) => m.id === 'gpt-6.3-astra');
+    expect(bare).toEqual({
+      id: 'gpt-6.3-astra',
+      object: 'model',
+      created: 0,
+      owned_by: 'openai',
+      context_length: 272000,
+      provider_model_id: 'gpt-6.3-astra',
+      auth_type: 'subscription',
+      capabilities: {
+        features: ['stream', 'tools'],
+        input_modalities: ['text', 'image'],
+        output_modalities: ['text'],
+        supported_endpoints: ['/responses'],
+      },
+    });
     const xhigh = res.data.find((m) => m.id === 'gpt-6.3-astra-xhigh');
     expect(xhigh).toEqual({
       id: 'gpt-6.3-astra-xhigh',

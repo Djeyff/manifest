@@ -306,6 +306,40 @@ describe('ProxyFallbackService reasoning-effort injection', () => {
     expect(wire).not.toHaveProperty('reasoning_effort');
   });
 
+  it('clamps client-sent reasoning.effort=none to low on mandatory-reasoning gpt-6.3-astra via real ProviderParamSpecService', async () => {
+    const realSpecService = new ProviderParamSpecService();
+    providerParamSpecs.getSpecs.mockImplementation((prov, auth, mod) =>
+      realSpecService.getSpecs(prov, auth, mod),
+    );
+    providerClient.forward.mockResolvedValue(okForward());
+    await service.tryForwardToProvider({
+      provider: 'openai',
+      apiKey: 'oauth-token',
+      model: 'gpt-6.3-astra',
+      body: {
+        model: 'gpt-6.3-astra',
+        input: [{ role: 'user', content: [{ type: 'input_text', text: 'hi' }] }],
+        reasoning: { effort: 'none' },
+      },
+      stream: true,
+      sessionKey: 'sess-astra-none',
+      authType: 'subscription',
+      apiMode: 'responses',
+      paramMergeContext: {
+        agentId: 'agent-1',
+        scopeKey: 'tier:default',
+      },
+    });
+    const call = providerClient.forward.mock.calls[0][0];
+    expect(call.savedRequestParams?.reasoning_effort).toBe('low');
+    const wire = toNativeResponsesRequest(call.body, 'gpt-6.3-astra', {
+      stripCodexUnsupported: true,
+      mapReasoningSummary: true,
+      savedRequestParams: call.savedRequestParams,
+    });
+    expect(wire.reasoning).toEqual({ summary: 'auto', effort: 'low' });
+  });
+
   it('strips foreign reasoning items on cross-model Responses fallback and skips compaction-sealed cross-model hops (P1-1)', async () => {
     providerClient.forward.mockResolvedValue(okForward());
     const uncompactedRes = await service.tryFallbacks(
@@ -329,7 +363,14 @@ describe('ProxyFallbackService reasoning-effort injection', () => {
       undefined,
       'responses',
       undefined,
-      [{ provider: 'openai', authType: 'subscription', model: 'gpt-6-luna', reasoning_effort: 'max' }],
+      [
+        {
+          provider: 'openai',
+          authType: 'subscription',
+          model: 'gpt-6-luna',
+          reasoning_effort: 'max',
+        },
+      ],
       { agentId: 'agent-1', scopeKey: 'tier:default', tierReasoningEffort: 'max' },
     );
     expect(uncompactedRes.success?.model).toBe('gpt-6-luna');

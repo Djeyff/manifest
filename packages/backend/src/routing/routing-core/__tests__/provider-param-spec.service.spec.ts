@@ -209,7 +209,26 @@ describe('ProviderParamSpecService', () => {
       (s) => s.path === 'reasoning_effort' || s.path === 'reasoning.effort',
     );
     expect(effortSpec).toBeDefined();
-    expect(effortSpec?.values).toEqual(expect.arrayContaining(['low', 'medium', 'high', 'xhigh', 'max']));
+    expect(effortSpec?.values).toEqual(
+      expect.arrayContaining(['low', 'medium', 'high', 'xhigh', 'max']),
+    );
+    expect(effortSpec?.values).not.toContain('minimal');
+  });
+
+  it('synthesizes mandatory-reasoning low..max Codex subscription specs for gpt-6.3-astra and gpt-6.2-astra when absent from modelparams', async () => {
+    const service = new ProviderParamSpecService();
+
+    const astraSpecs = await service.getSpecs('openai', 'subscription', 'gpt-6.3-astra');
+    const effortSpec = astraSpecs.find(
+      (s) => s.path === 'reasoning_effort' || s.path === 'reasoning.effort',
+    );
+    expect(effortSpec).toBeDefined();
+    expect(effortSpec?.values).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    expect(service.listModelIds()).toContainEqual({
+      provider: 'openai',
+      authType: 'subscription',
+      model: 'gpt-6.3-astra',
+    });
   });
 });
 

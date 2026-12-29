@@ -251,14 +251,26 @@ export class ProxyFallbackService {
       hop: hopReasoningEffort ?? null,
       tier: ctx.tierReasoningEffort ?? null,
     });
+    const rawClientEffort =
+      typeof body.reasoning_effort === 'string'
+        ? body.reasoning_effort
+        : typeof body.reasoning === 'object' &&
+            body.reasoning !== null &&
+            typeof (body.reasoning as Record<string, unknown>).effort === 'string'
+          ? ((body.reasoning as Record<string, unknown>).effort as string)
+          : undefined;
+    const hasClampedClientEffort = Boolean(
+      effectiveEffort && rawClientEffort !== undefined && rawClientEffort !== effectiveEffort,
+    );
     const hasServerEffortOverride = Boolean(
       hopReasoningEffort ||
-        ctx.tierReasoningEffort ||
-        (merged.overrides &&
-          (typeof merged.overrides.reasoning_effort === 'string' ||
-            (typeof merged.overrides.reasoning === 'object' &&
-              merged.overrides.reasoning !== null &&
-              typeof (merged.overrides.reasoning as Record<string, unknown>).effort === 'string'))),
+      ctx.tierReasoningEffort ||
+      hasClampedClientEffort ||
+      (merged.overrides &&
+        (typeof merged.overrides.reasoning_effort === 'string' ||
+          (typeof merged.overrides.reasoning === 'object' &&
+            merged.overrides.reasoning !== null &&
+            typeof (merged.overrides.reasoning as Record<string, unknown>).effort === 'string'))),
     );
     const overrides: RequestParamDefaults | undefined =
       effectiveEffort && hasServerEffortOverride
@@ -1010,7 +1022,10 @@ export class ProxyFallbackService {
     // fallback route (caught by the stalled-stream specs).
     const body =
       response.status === 429
-        ? await response.clone().text().catch(() => null)
+        ? await response
+            .clone()
+            .text()
+            .catch(() => null)
         : null;
     const halt = body === null ? null : parseQuotaHalt(response.status, body, Date.now());
     if (halt) {

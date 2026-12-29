@@ -5,6 +5,7 @@ import {
   parseReasoningEffortModelAlias,
   routeForOpenAiModelId,
   subscriptionOpenAiModelId,
+  synthesizedCanonicalCodexModels,
   synthesizedReasoningModelAliases,
 } from '../openai-model-id';
 
@@ -226,5 +227,14 @@ describe('OpenAI model ids', () => {
       'gpt-6.3-astra-xhigh',
       'gpt-6.3-astra-max',
     ]);
+  });
+
+  it('synthesizes bare canonical Codex models only when unambiguous on OpenAI subscription', () => {
+    const unambiguous = synthesizedCanonicalCodexModels([
+      model({ id: 'gpt-6.3-astra', provider: 'openai', authType: 'subscription' }),
+      model({ id: 'gpt-6-luna', provider: 'openai', authType: 'subscription' }),
+      model({ id: 'gpt-6-luna', provider: 'openai', authType: 'api_key' }),
+    ]);
+    expect(unambiguous.map((m) => m.id)).toEqual(['gpt-6.3-astra']);
   });
 });

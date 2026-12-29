@@ -6,11 +6,14 @@ import { Cron } from '@nestjs/schedule';
 import {
   AUTH_TYPES,
   MODEL_CAPABILITIES,
+  SYNTHETIC_OPENAI_CODEX_SUBSCRIPTION_MODELS,
+  buildSyntheticOpenAiCodexSubscriptionSpecs,
   compareProviderParamSpecs,
   getProviderModelCapabilities,
   getProviderParamSpecs,
   isParamApplicability,
   isProviderParamPath,
+  normalizeOpenAiCodexSubscriptionEffortValues,
   normalizeProviderParamProviderId,
   providerParamValueIsValid,
   resolveProviderMetadataIdentity,
@@ -182,7 +185,7 @@ export class ProviderParamSpecService implements OnModuleInit {
    * downloading the whole catalog.
    */
   listModelIds(): Array<{ provider: string; authType: AuthType; model: string }> {
-    return this.specs.map((entry) => {
+    const out = this.specs.map((entry) => {
       const provider = normalizeProviderParamProviderId(entry.provider);
       return {
         provider,
@@ -190,6 +193,14 @@ export class ProviderParamSpecService implements OnModuleInit {
         model: entry.model,
       };
     });
+    const seen = new Set(out.map((e) => `${e.provider}:${e.authType}:${e.model}`));
+    for (const codexModel of SYNTHETIC_OPENAI_CODEX_SUBSCRIPTION_MODELS) {
+      const key = `openai:subscription:${codexModel}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ provider: 'openai', authType: 'subscription', model: codexModel });
+    }
+    return out;
   }
 
   async getSpecs(
@@ -241,18 +252,19 @@ export class ProviderParamSpecService implements OnModuleInit {
     for (const candidate of candidates) {
       const entry = findProviderlessModelEntry(specs, lookupProvider, candidate);
       if (!entry || entry.params.length === 0) continue;
-      const widenOpenAiSubscriptionEffort =
+      const normalizeCodexSubscriptionEffort =
         provider === 'openai' &&
         authType === 'subscription' &&
-        entry.authType === 'api_key' &&
         /^gpt-(?:6|5\.6)/i.test(metadata.model);
       return entry.params
         .map((param) => {
           const widenedValues =
-            widenOpenAiSubscriptionEffort &&
-            param.path === 'reasoning_effort' &&
+            normalizeCodexSubscriptionEffort &&
+            (param.path === 'reasoning_effort' || param.path === 'reasoning.effort') &&
             Array.isArray(param.values)
-              ? Array.from(new Set([...param.values, 'xhigh', 'max']))
+              ? normalizeOpenAiCodexSubscriptionEffortValues(metadata.model, param.values, {
+                  widenCeiling: entry.authType === 'api_key',
+                })
               : param.values;
           return {
             provider,
@@ -263,6 +275,11 @@ export class ProviderParamSpecService implements OnModuleInit {
           };
         })
         .sort(compareProviderParamSpecs);
+    }
+    if (provider === 'openai' && authType === 'subscription') {
+      return buildSyntheticOpenAiCodexSubscriptionSpecs(metadata.model).map((spec) =>
+        withRouteIdentity(spec, provider, authType, model),
+      );
     }
     return [];
   }

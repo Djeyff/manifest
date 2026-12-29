@@ -123,13 +123,21 @@ const topPSpec = anthropicSpecs.find((spec) => spec.path === 'top_p')!;
 
 describe('provider-params-spec', () => {
   describe('getProviderParamSpecs', () => {
-    it('returns only exact provider/auth/model matches', () => {
+    it('returns exact provider/auth/model matches and D-2026-11-22-10 subscription->api_key fallback', () => {
       expect(
         getProviderParamSpecs(catalog, 'anthropic', 'api_key', 'claude-sonnet-4-6'),
       ).toHaveLength(4);
       expect(
         getProviderParamSpecs(catalog, 'anthropic', 'subscription', 'claude-sonnet-4-6'),
+      ).toHaveLength(4);
+      expect(
+        getProviderParamSpecs(catalog, 'anthropic', 'local', 'claude-sonnet-4-6'),
       ).toEqual([]);
+      expect(
+        getProviderParamSpecs(catalog, 'openai', 'subscription', 'gpt-6.3-astra').find(
+          (s) => s.path === 'reasoning.effort',
+        )?.values,
+      ).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
       expect(getProviderParamSpecs(catalog, 'openai', 'api_key', 'gpt-5')).toHaveLength(1);
       expect(getProviderParamSpecs(catalog, undefined, 'api_key', 'gpt-5')).toEqual([]);
       expect(getProviderParamSpecs(catalog, 'openai', undefined, 'gpt-5')).toEqual([]);

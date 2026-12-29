@@ -1,8 +1,4 @@
-import {
-  inferProviderFromModel,
-  type ModelRoute,
-  type ReasoningEffort,
-} from 'manifest-shared';
+import { inferProviderFromModel, type ModelRoute, type ReasoningEffort } from 'manifest-shared';
 import type { DiscoveredModel } from '../../model-discovery/model-fetcher';
 import { unambiguousRoute } from '../routing-core/route-helpers';
 import { openAiModelId } from '../routing-core/public-model-id';
@@ -75,6 +71,41 @@ export function parseReasoningEffortModelAlias(
     }
   }
   return null;
+}
+
+export interface CanonicalCodexModelEntry {
+  id: string;
+  ownedBy: string;
+  sourceModel: DiscoveredModel;
+}
+
+/**
+ * Synthesize bare canonical Codex model slugs (`gpt-6.3-astra`, `gpt-6-luna`)
+ * on `/v1/models` whenever an agent has that OpenAI subscription model
+ * connected unambiguously (no conflicting OpenAI API-key route on the same id).
+ */
+export function synthesizedCanonicalCodexModels(
+  models: readonly DiscoveredModel[],
+): CanonicalCodexModelEntry[] {
+  const out: CanonicalCodexModelEntry[] = [];
+  const seenBases = new Set<string>();
+  const modelList = [...models];
+  for (const model of models) {
+    if (model.provider !== 'openai' || model.authType !== 'subscription') continue;
+    const base = model.id.trim().toLowerCase();
+    if (!PUBLISHED_REASONING_ALIAS_MODELS.has(base) || seenBases.has(base)) continue;
+    const resolved = unambiguousRoute(base, modelList);
+    if (!resolved || resolved.provider !== 'openai' || resolved.authType !== 'subscription') {
+      continue;
+    }
+    seenBases.add(base);
+    out.push({
+      id: base,
+      ownedBy: model.providerName ?? model.provider,
+      sourceModel: model,
+    });
+  }
+  return out;
 }
 
 /**

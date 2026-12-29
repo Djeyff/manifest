@@ -67,6 +67,7 @@ import { scrubSecrets } from '../../common/utils/secret-scrub';
 import {
   openAiModelId,
   subscriptionOpenAiModelId,
+  synthesizedCanonicalCodexModels,
   synthesizedReasoningModelAliases,
 } from './openai-model-id';
 import { openAiModelCapabilities, type OpenAiModelCapabilities } from './openai-model-capabilities';
@@ -230,6 +231,41 @@ export class ProxyController {
         if (modelCost) entry.cost = modelCost;
       }
       data.push(entry);
+    }
+
+    for (const canonical of synthesizedCanonicalCodexModels(models)) {
+      if (seen.has(canonical.id)) continue;
+      seen.add(canonical.id);
+      const canonicalEntry: OpenAiModelObject = {
+        id: canonical.id,
+        object: 'model',
+        created: MODEL_CREATED_UNKNOWN,
+        owned_by: canonical.ownedBy,
+      };
+      const src = canonical.sourceModel;
+      if (src.contextWindowSource === 'runtime') canonicalEntry.context_length = src.contextWindow;
+      if (includeRouteMetadata) {
+        canonicalEntry.provider_model_id = src.id;
+        canonicalEntry.auth_type = src.authType;
+      }
+      if (includeCapabilities) {
+        let modelCapabilities = capabilitiesByModelRef.get(src);
+        if (!modelCapabilities) {
+          const resolved = await resolveModelCapabilityMetadata(
+            src,
+            this.providerParamSpecs,
+            this.modelsDevSync,
+          );
+          modelCapabilities = openAiModelCapabilities({ ...src, ...resolved }) ?? undefined;
+          if (modelCapabilities) capabilitiesByModelRef.set(src, modelCapabilities);
+        }
+        if (modelCapabilities) canonicalEntry.capabilities = modelCapabilities;
+      }
+      if (includeCost) {
+        const modelCost = openAiModelCost(src.inputPricePerToken, src.outputPricePerToken);
+        if (modelCost) canonicalEntry.cost = modelCost;
+      }
+      data.push(canonicalEntry);
     }
 
     for (const alias of synthesizedReasoningModelAliases(models)) {

@@ -37,9 +37,7 @@ export interface ParamApplicabilityCondition {
  * Keep this in sync with docs/model-parameters-schema.md.
  */
 export type ParamApplicabilityValue =
-  | JsonPrimitive
-  | readonly JsonPrimitive[]
-  | ParamApplicabilityCondition;
+  JsonPrimitive | readonly JsonPrimitive[] | ParamApplicabilityCondition;
 
 export type ParamApplicabilityMatch = Record<string, ParamApplicabilityValue>;
 export type ParamApplicabilityRule = ParamApplicabilityMatch | readonly ParamApplicabilityMatch[];
@@ -127,6 +125,112 @@ function paramLookupIdentity(
   return { providerId: resolved.provider, authType: 'api_key', model: resolved.model };
 }
 
+const OPENAI_CODEX_SUBSCRIPTION_MODEL_RE =
+  /^gpt-(?:6(?:\.\d+)?(?:-(?:astra|luna|sol|terra))?|5\.6(?:-(?:luna|sol|terra))?)$/i;
+
+const OPENAI_CODEX_MANDATORY_REASONING_MODELS: ReadonlySet<string> = new Set([
+  'gpt-6.3-astra',
+  'gpt-6.2-astra',
+  'gpt-6.2-sol',
+  'gpt-6.1-sol',
+  'gpt-6-astra',
+]);
+
+export const SYNTHETIC_OPENAI_CODEX_SUBSCRIPTION_MODELS: readonly string[] = [
+  'gpt-6.3-astra',
+  'gpt-6.2-astra',
+  'gpt-6.2-sol',
+  'gpt-6.1-sol',
+  'gpt-6-astra',
+  'gpt-6-luna',
+  'gpt-6-sol',
+  'gpt-5.6',
+];
+
+export function isOpenAiCodexMandatoryReasoningModel(model: string): boolean {
+  const normalized = model
+    .trim()
+    .toLowerCase()
+    .replace(/^openai\//, '')
+    .replace(/-subscription$/, '');
+  return (
+    OPENAI_CODEX_MANDATORY_REASONING_MODELS.has(normalized) ||
+    /^gpt-6\.(?:[2-9]|\d{2,})-/i.test(normalized) ||
+    /-astra$/i.test(normalized)
+  );
+}
+
+/**
+ * Normalize the legal `reasoning_effort` / `reasoning.effort` enum for an
+ * OpenAI Codex subscription model (`chatgpt.com/backend-api/codex/responses`):
+ * - All `gpt-5.6*` / `gpt-6*` Codex subscription endpoints support `xhigh` and `max`,
+ *   and reject `minimal` with HTTP 400.
+ * - Mandatory-reasoning Codex models (`gpt-6.3-astra`, `gpt-6.2-*`, `gpt-6.1-sol`,
+ *   `gpt-6-astra`) also reject `none` with HTTP 400 (clamped to `low`).
+ */
+export function normalizeOpenAiCodexSubscriptionEffortValues(
+  model: string,
+  values: readonly string[],
+  options?: { widenCeiling?: boolean },
+): string[] {
+  const trimmed = model
+    .trim()
+    .toLowerCase()
+    .replace(/^openai\//, '')
+    .replace(/-subscription$/, '');
+  if (!OPENAI_CODEX_SUBSCRIPTION_MODEL_RE.test(trimmed)) {
+    return [...values];
+  }
+  const mandatory = isOpenAiCodexMandatoryReasoningModel(trimmed);
+  const widen = options?.widenCeiling !== false;
+  const base = widen
+    ? Array.from(new Set([...values, 'low', 'medium', 'high', 'xhigh', 'max']))
+    : [...values];
+  return base.filter((v) => v !== 'minimal' && (!mandatory || v !== 'none'));
+}
+
+export function buildSyntheticOpenAiCodexSubscriptionSpecs(
+  model: string,
+): readonly ProviderParamSpec[] {
+  const trimmed = model
+    .trim()
+    .toLowerCase()
+    .replace(/^openai\//, '')
+    .replace(/-subscription$/, '');
+  if (!OPENAI_CODEX_SUBSCRIPTION_MODEL_RE.test(trimmed)) return [];
+  const mandatory = isOpenAiCodexMandatoryReasoningModel(trimmed);
+  const values = mandatory
+    ? ['low', 'medium', 'high', 'xhigh', 'max']
+    : ['none', 'low', 'medium', 'high', 'xhigh', 'max'];
+  return [
+    {
+      provider: 'openai',
+      authType: 'subscription',
+      model,
+      path: 'reasoning.effort',
+      label: 'Reasoning effort',
+      description:
+        'Controls how much reasoning the model should perform before producing an answer.',
+      group: 'reasoning',
+      type: 'enum',
+      default: 'medium',
+      values,
+    },
+    {
+      provider: 'openai',
+      authType: 'subscription',
+      model,
+      path: 'reasoning.summary',
+      label: 'Reasoning summary',
+      description: 'Controls the level of reasoning summary returned with the response.',
+      group: 'reasoning',
+      type: 'enum',
+      default: 'auto',
+      values: ['auto', 'concise', 'detailed'],
+    },
+  ];
+}
+
 export function getProviderParamSpecs(
   catalog: ProviderParamSpecCatalog,
   providerId: string | undefined,
@@ -157,20 +261,26 @@ export function getProviderParamSpecs(
     );
     usedApiKeyFallback = Boolean(entry);
   }
-  if (!entry) return [];
-  const widenOpenAiSubscriptionEffort =
-    usedApiKeyFallback &&
+  if (!entry) {
+    if (provider === 'openai' && id.authType === 'subscription') {
+      return buildSyntheticOpenAiCodexSubscriptionSpecs(id.model);
+    }
+    return [];
+  }
+  const normalizeCodexEffort =
     provider === 'openai' &&
     id.authType === 'subscription' &&
-    /^gpt-(?:6|5\.6)/i.test(id.model);
+    OPENAI_CODEX_SUBSCRIPTION_MODEL_RE.test(id.model);
   return entry.params
     .map((param) => {
       const normalizedProvider = normalizeProviderParamProviderId(entry.provider);
       const widenedValues =
-        widenOpenAiSubscriptionEffort &&
-        param.path === 'reasoning_effort' &&
+        normalizeCodexEffort &&
+        (param.path === 'reasoning_effort' || param.path === 'reasoning.effort') &&
         Array.isArray(param.values)
-          ? Array.from(new Set([...param.values, 'xhigh', 'max']))
+          ? normalizeOpenAiCodexSubscriptionEffortValues(id.model!, param.values, {
+              widenCeiling: usedApiKeyFallback,
+            })
           : param.values;
       return {
         provider: normalizedProvider,

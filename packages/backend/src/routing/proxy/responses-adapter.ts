@@ -1,5 +1,9 @@
 import { randomUUID } from 'crypto';
-import { resolveToolCallIndex, type RequestParamDefaults } from 'manifest-shared';
+import {
+  isOpenAiCodexMandatoryReasoningModel,
+  resolveToolCallIndex,
+  type RequestParamDefaults,
+} from 'manifest-shared';
 
 import { DEFAULT_INSTRUCTIONS } from './chatgpt-helpers';
 import { OpenAIMessage } from './proxy-types';
@@ -249,6 +253,21 @@ export function toNativeResponsesRequest(
     };
   }
   delete request.reasoning_effort;
+  if (opts?.stripCodexUnsupported && isRecord(request.reasoning)) {
+    const rawEffort =
+      typeof request.reasoning.effort === 'string'
+        ? request.reasoning.effort.trim().toLowerCase()
+        : '';
+    if (
+      rawEffort === 'minimal' ||
+      (rawEffort === 'none' && isOpenAiCodexMandatoryReasoningModel(model))
+    ) {
+      request.reasoning = {
+        ...request.reasoning,
+        effort: 'low',
+      };
+    }
+  }
   if (
     opts?.mapMaxOutputTokens &&
     typeof request.max_completion_tokens === 'number' &&

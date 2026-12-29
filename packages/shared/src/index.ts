@@ -103,21 +103,25 @@ export type { JsonValue, RequestParamDefaults } from './request-params';
 export { snapshotRequestParams } from './request-params-snapshot';
 export type { RequestParamsSnapshotInput } from './request-params-snapshot';
 export {
+  buildSyntheticOpenAiCodexSubscriptionSpecs,
   compareProviderParamSpecs,
   deleteProviderParamValue,
   expandConfiguredParamDefaults,
   getProviderParamValue,
   getProviderModelCapabilities,
   getProviderParamSpecs,
+  isOpenAiCodexMandatoryReasoningModel,
   isParamApplicability,
   isProviderParamPath,
   MODEL_CAPABILITIES,
   MODEL_MODALITIES,
+  normalizeOpenAiCodexSubscriptionEffortValues,
   normalizeProviderParamProviderId,
   omitProviderInapplicableParams,
   pickProviderCompatibleParams,
   providerParamIsApplicable,
   providerParamValueIsValid,
+  SYNTHETIC_OPENAI_CODEX_SUBSCRIPTION_MODELS,
   setProviderParamValue,
 } from './provider-params-spec';
 export type {
