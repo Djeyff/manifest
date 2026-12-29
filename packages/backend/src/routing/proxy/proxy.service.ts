@@ -75,6 +75,7 @@ import { subscriptionPreferredRoute } from '../routing-core/route-helpers';
 import {
   explicitModelRouteCandidate,
   OPENAI_MODEL_ID_AUTO,
+  parseReasoningEffortModelAlias,
   routeForOpenAiModelId,
   SUBSCRIPTION_MODEL_SUFFIX,
   subscriptionOpenAiModelId,
@@ -1162,6 +1163,40 @@ export class ProxyService {
     requestedModel: string,
     headers: ProxyRequestOptions['headers'],
   ): Promise<ResolvedRouting | null> {
+    const reasoningAlias = parseReasoningEffortModelAlias(requestedModel);
+    if (reasoningAlias) {
+      const headerTier = headers
+        ? await this.resolveService.resolveHeaderTier(agentId, tenantId, headers)
+        : null;
+      const models = await this.modelDiscovery.getModelsForAgent(tenantId, agentId);
+      const baseRoute =
+        subscriptionPreferredRoute(reasoningAlias.canonicalModel, models) ??
+        (await this.resolveConnectedExplicitModel(
+          agentId,
+          tenantId,
+          `openai/${reasoningAlias.canonicalModel}${SUBSCRIPTION_MODEL_SUFFIX}`,
+        ));
+      if (!baseRoute) return null;
+      const pinned = await this.resolveService.pinRouteKeyLabel(agentId, tenantId, {
+        ...baseRoute,
+        model: reasoningAlias.canonicalModel,
+        reasoning_effort: reasoningAlias.reasoningEffort,
+      });
+      return {
+        ...(headerTier ?? {
+          tier: 'default' as const,
+          fallback_routes: null,
+          response_mode: DEFAULT_RESPONSE_MODE,
+          confidence: 1,
+          score: 0,
+          reason: 'default' as const,
+        }),
+        route: pinned,
+        tier_reasoning_effort: reasoningAlias.reasoningEffort,
+        explicit_model_override: false,
+      };
+    }
+
     if (headers) {
       const headerTier = await this.resolveService.resolveHeaderTier(agentId, tenantId, headers);
       if (headerTier) return headerTier;

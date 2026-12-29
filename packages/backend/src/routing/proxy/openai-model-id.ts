@@ -1,4 +1,8 @@
-import { inferProviderFromModel, type ModelRoute } from 'manifest-shared';
+import {
+  inferProviderFromModel,
+  type ModelRoute,
+  type ReasoningEffort,
+} from 'manifest-shared';
 import type { DiscoveredModel } from '../../model-discovery/model-fetcher';
 import { unambiguousRoute } from '../routing-core/route-helpers';
 import { openAiModelId } from '../routing-core/public-model-id';
@@ -9,6 +13,97 @@ export {
   openAiModelId,
   subscriptionOpenAiModelId,
 } from '../routing-core/public-model-id';
+
+export const CODEX_REASONING_ALIAS_EFFORTS: readonly ReasoningEffort[] = [
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+];
+
+const PUBLISHED_REASONING_ALIAS_MODELS: ReadonlySet<string> = new Set([
+  'gpt-6.3-astra',
+  'gpt-6-luna',
+]);
+
+const PARSABLE_REASONING_ALIAS_MODELS: ReadonlySet<string> = new Set([
+  'gpt-6.3-astra',
+  'gpt-6.2-astra',
+  'gpt-6.2-sol',
+  'gpt-6.1-terra',
+  'gpt-6.1-sol',
+  'gpt-6-astra',
+  'gpt-6-sol',
+  'gpt-6-luna',
+  'gpt-5.6-luna',
+  'gpt-5.6-sol',
+  'gpt-5.6-terra',
+]);
+
+export interface ReasoningEffortModelAlias {
+  id: string;
+  canonicalModel: string;
+  reasoningEffort: ReasoningEffort;
+  ownedBy: string;
+}
+
+/**
+ * Parse a 1-tap Codex reasoning-effort alias such as `gpt-6.3-astra-xhigh` or
+ * `openai/gpt-6-luna-high` into its canonical model slug and effort level.
+ * Strictly allowlisted to Codex `gpt-6*` / `gpt-5.6*` slugs so native models
+ * ending in `-max` (e.g. `qwen3.8-max`) never collide.
+ */
+export function parseReasoningEffortModelAlias(
+  modelId: string,
+): { canonicalModel: string; reasoningEffort: ReasoningEffort } | null {
+  let trimmed = modelId.trim().toLowerCase();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('openai/')) {
+    trimmed = trimmed.slice('openai/'.length);
+  }
+  for (const effort of CODEX_REASONING_ALIAS_EFFORTS) {
+    const suffix = `-${effort}`;
+    if (!trimmed.endsWith(suffix)) continue;
+    let base = trimmed.slice(0, -suffix.length);
+    if (base.endsWith('-subscription')) {
+      base = base.slice(0, -'-subscription'.length);
+    }
+    if (PARSABLE_REASONING_ALIAS_MODELS.has(base)) {
+      return { canonicalModel: base, reasoningEffort: effort };
+    }
+  }
+  return null;
+}
+
+/**
+ * Synthesize `/v1/models` 1-tap reasoning aliases (`gpt-6.3-astra-low..max`,
+ * `gpt-6-luna-low..max`) with Hermes `#93622` `canonical_model` +
+ * `reasoning_effort` metadata whenever the agent has those OpenAI subscription
+ * models connected.
+ */
+export function synthesizedReasoningModelAliases(
+  models: readonly DiscoveredModel[],
+): ReasoningEffortModelAlias[] {
+  const out: ReasoningEffortModelAlias[] = [];
+  const seenBases = new Set<string>();
+  for (const model of models) {
+    if (model.provider !== 'openai' || model.authType !== 'subscription') continue;
+    const base = model.id.trim().toLowerCase();
+    if (!PUBLISHED_REASONING_ALIAS_MODELS.has(base) || seenBases.has(base)) continue;
+    seenBases.add(base);
+    const ownedBy = model.providerName ?? model.provider;
+    for (const effort of CODEX_REASONING_ALIAS_EFFORTS) {
+      out.push({
+        id: `${base}-${effort}`,
+        canonicalModel: base,
+        reasoningEffort: effort,
+        ownedBy,
+      });
+    }
+  }
+  return out;
+}
 
 export interface ExplicitModelRouteCandidate {
   provider: string;

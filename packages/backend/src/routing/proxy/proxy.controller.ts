@@ -64,7 +64,11 @@ import type {
 import { ResponsesSseError } from './chatgpt-adapter';
 import { redactInlineImageDataUrls } from './inline-image-redaction';
 import { scrubSecrets } from '../../common/utils/secret-scrub';
-import { openAiModelId, subscriptionOpenAiModelId } from './openai-model-id';
+import {
+  openAiModelId,
+  subscriptionOpenAiModelId,
+  synthesizedReasoningModelAliases,
+} from './openai-model-id';
 import { openAiModelCapabilities, type OpenAiModelCapabilities } from './openai-model-capabilities';
 import { PlanService } from '../../billing/plan.service';
 import { StreamFailure } from './stream-writer';
@@ -91,6 +95,8 @@ interface OpenAiModelObject {
   object: 'model';
   created: number;
   owned_by: string;
+  canonical_model?: string;
+  reasoning_effort?: string;
   provider_model_id?: string;
   auth_type?: string;
   context_length?: number;
@@ -220,6 +226,19 @@ export class ProxyController {
         if (modelCost) entry.cost = modelCost;
       }
       data.push(entry);
+    }
+
+    for (const alias of synthesizedReasoningModelAliases(models)) {
+      if (seen.has(alias.id)) continue;
+      seen.add(alias.id);
+      data.push({
+        id: alias.id,
+        object: 'model',
+        created: MODEL_CREATED_UNKNOWN,
+        owned_by: alias.ownedBy,
+        canonical_model: alias.canonicalModel,
+        reasoning_effort: alias.reasoningEffort,
+      });
     }
 
     return {

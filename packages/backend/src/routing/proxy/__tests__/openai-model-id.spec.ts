@@ -2,8 +2,10 @@ import type { DiscoveredModel } from '../../../model-discovery/model-fetcher';
 import {
   explicitModelRouteCandidate,
   openAiModelId,
+  parseReasoningEffortModelAlias,
   routeForOpenAiModelId,
   subscriptionOpenAiModelId,
+  synthesizedReasoningModelAliases,
 } from '../openai-model-id';
 
 function model(overrides: Partial<DiscoveredModel> = {}): DiscoveredModel {
@@ -197,5 +199,32 @@ describe('OpenAI model ids', () => {
 
   it('refuses a bare model whose provider cannot be inferred', () => {
     expect(explicitModelRouteCandidate('some-retired-model')).toBeNull();
+  });
+
+  it('parses allowlisted Codex reasoning-effort model aliases without colliding with -max models', () => {
+    expect(parseReasoningEffortModelAlias('gpt-6.3-astra-xhigh')).toEqual({
+      canonicalModel: 'gpt-6.3-astra',
+      reasoningEffort: 'xhigh',
+    });
+    expect(parseReasoningEffortModelAlias('openai/gpt-6-luna-subscription-high')).toEqual({
+      canonicalModel: 'gpt-6-luna',
+      reasoningEffort: 'high',
+    });
+    expect(parseReasoningEffortModelAlias('qwen/qwen3.8-max')).toBeNull();
+    expect(parseReasoningEffortModelAlias('gpt-4o')).toBeNull();
+  });
+
+  it('synthesizes /v1/models reasoning aliases only for connected OpenAI subscription Astra/Luna models', () => {
+    const aliases = synthesizedReasoningModelAliases([
+      model({ id: 'gpt-6.3-astra', provider: 'openai', authType: 'subscription' }),
+      model({ id: 'gpt-4o', provider: 'openai', authType: 'subscription' }),
+    ]);
+    expect(aliases.map((a) => a.id)).toEqual([
+      'gpt-6.3-astra-low',
+      'gpt-6.3-astra-medium',
+      'gpt-6.3-astra-high',
+      'gpt-6.3-astra-xhigh',
+      'gpt-6.3-astra-max',
+    ]);
   });
 });
