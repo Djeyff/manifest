@@ -2,7 +2,11 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import type { AuthType, ModelRoute, RequestParamDefaults } from 'manifest-shared';
-import { applyRequestParamDefaultsWithOverrides, applyRequestParamsWithEffort } from 'manifest-shared';
+import {
+  applyRequestParamDefaultsWithOverrides,
+  applyRequestParamsWithEffort,
+  resolveEffectiveReasoningEffort,
+} from 'manifest-shared';
 import { AgentModelParamsService } from '../routing-core/agent-model-params.service';
 import { ProviderParamSpecService } from '../routing-core/provider-param-spec.service';
 import { AutofixService, type AutofixAttempt } from '../autofix/autofix.service';
@@ -239,11 +243,28 @@ export class ProxyFallbackService {
     // tier-level override, which beats the panel value, which beats what the
     // client sent. Injection is gated on the MPS catalog declaring the knob for
     // this exact (provider, auth, model).
+    const effectiveEffort = resolveEffectiveReasoningEffort(merged.body, modelParams, specs, {
+      hop: hopReasoningEffort ?? null,
+      tier: ctx.tierReasoningEffort ?? null,
+    });
     const mergedBody = applyRequestParamsWithEffort(merged.body, modelParams, specs, {
       hop: hopReasoningEffort ?? null,
       tier: ctx.tierReasoningEffort ?? null,
     });
-    return { body: mergedBody, overrides: merged.overrides };
+    const hasServerEffortOverride = Boolean(
+      hopReasoningEffort ||
+        ctx.tierReasoningEffort ||
+        (merged.overrides &&
+          (typeof merged.overrides.reasoning_effort === 'string' ||
+            (typeof merged.overrides.reasoning === 'object' &&
+              merged.overrides.reasoning !== null &&
+              typeof (merged.overrides.reasoning as Record<string, unknown>).effort === 'string'))),
+    );
+    const overrides: RequestParamDefaults | undefined =
+      effectiveEffort && hasServerEffortOverride
+        ? { ...(merged.overrides ?? {}), reasoning_effort: effectiveEffort }
+        : merged.overrides;
+    return { body: mergedBody, overrides };
   }
 
   async tryFallbacks(
@@ -349,6 +370,41 @@ export class ProxyFallbackService {
         )) as AuthType;
       }
       const model = normalizeProviderModel(provider, requestedModel);
+      const isCrossModelResponsesFallback =
+        apiMode === 'responses' &&
+        Array.isArray(body.input) &&
+        (model.toLowerCase() !== primaryModel.toLowerCase() ||
+          (primaryProvider !== undefined &&
+            provider.toLowerCase() !== primaryProvider.toLowerCase()));
+      let hopBody = body;
+      if (isCrossModelResponsesFallback) {
+        const inputItems = body.input as unknown[];
+        const hasEncryptedCompaction = inputItems.some(
+          (item) =>
+            !!item &&
+            typeof item === 'object' &&
+            !Array.isArray(item) &&
+            (item as Record<string, unknown>).type === 'compaction',
+        );
+        if (hasEncryptedCompaction) {
+          this.logger.warn(
+            `Fallback ${i}: skipping cross-model fallback ${primaryModel} -> ${model} because Responses input contains model-sealed compaction checkpoint`,
+          );
+          continue;
+        }
+        const strippedInput = inputItems.filter(
+          (item) =>
+            !(
+              !!item &&
+              typeof item === 'object' &&
+              !Array.isArray(item) &&
+              (item as Record<string, unknown>).type === 'reasoning'
+            ),
+        );
+        if (strippedInput.length !== inputItems.length) {
+          hopBody = { ...body, input: strippedInput };
+        }
+      }
       // Same credential resolution as primary (select key + OAuth unwrap).
       const credentials = await resolveRouteCredentials(this.routeCredentialDeps(), {
         agentId,
@@ -398,7 +454,7 @@ export class ProxyFallbackService {
           provider,
           apiKey: credentials.apiKey,
           model,
-          body,
+          body: hopBody,
           resolveChatBody,
           stream,
           sessionKey,
@@ -1280,9 +1336,7 @@ export class ProxyFallbackService {
         apiKey: effectiveKey,
         model: forwardModel,
         body,
-        ...(opts.apiMode === 'responses' && merged.overrides
-          ? { savedRequestParams: merged.overrides }
-          : {}),
+        ...(merged.overrides ? { savedRequestParams: merged.overrides } : {}),
         resolveChatBody,
         stream,
         signal,

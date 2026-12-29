@@ -46,6 +46,7 @@ export interface ReasoningEffortModelAlias {
   canonicalModel: string;
   reasoningEffort: ReasoningEffort;
   ownedBy: string;
+  sourceModel: DiscoveredModel;
 }
 
 /**
@@ -99,6 +100,7 @@ export function synthesizedReasoningModelAliases(
         canonicalModel: base,
         reasoningEffort: effort,
         ownedBy,
+        sourceModel: model,
       });
     }
   }

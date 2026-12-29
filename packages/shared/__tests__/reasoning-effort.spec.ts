@@ -2,7 +2,9 @@ import type { ProviderParamSpec } from '../src/provider-params-spec';
 import type { RequestParamDefaults } from '../src/request-params';
 import {
   REASONING_EFFORT_PARAM_PATH,
+  RESPONSES_REASONING_EFFORT_PARAM_PATH,
   applyRequestParamsWithEffort,
+  clampReasoningEffortToSpecs,
   resolveEffectiveReasoningEffort,
   resolveReasoningEffort,
   supportsReasoningEffort,
@@ -149,5 +151,47 @@ describe('snapshotRequestParams reasoning-effort recording', () => {
       specs,
     });
     expect(snapshot?.[REASONING_EFFORT_PARAM_PATH]).toBe('high');
+  });
+
+  it('supports Responses dotted reasoning.effort MPS specs and clamps max down to xhigh', () => {
+    const astraSpec: ProviderParamSpec = {
+      provider: 'openai',
+      authType: 'subscription',
+      model: 'gpt-6.3-astra',
+      path: RESPONSES_REASONING_EFFORT_PARAM_PATH,
+      type: 'enum',
+      label: 'Reasoning effort',
+      description: 'Codex Responses effort.',
+      values: ['none', 'low', 'medium', 'high', 'xhigh'],
+      group: 'reasoning',
+    };
+    const astraSpecs = [astraSpec];
+    expect(supportsReasoningEffort(astraSpecs)).toBe(true);
+    expect(clampReasoningEffortToSpecs('max', astraSpecs)).toBe('xhigh');
+    expect(clampReasoningEffortToSpecs('xhigh', astraSpecs)).toBe('xhigh');
+    expect(
+      resolveEffectiveReasoningEffort(
+        { reasoning: { effort: 'medium' } },
+        null,
+        astraSpecs,
+        { hop: 'xhigh', tier: 'xhigh' },
+      ),
+    ).toBe('xhigh');
+    expect(
+      resolveEffectiveReasoningEffort(
+        { reasoning: { effort: 'medium' } },
+        null,
+        astraSpecs,
+        { hop: 'max', tier: 'max' },
+      ),
+    ).toBe('xhigh');
+    expect(
+      resolveEffectiveReasoningEffort(
+        { reasoning: { effort: 'high' } },
+        null,
+        astraSpecs,
+        { hop: null, tier: null },
+      ),
+    ).toBe('high');
   });
 });

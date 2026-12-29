@@ -85,8 +85,10 @@ export {
 export type { ModelRoute, LegacyOverrideTriple } from './model-route';
 export {
   REASONING_EFFORT_PARAM_PATH,
+  RESPONSES_REASONING_EFFORT_PARAM_PATH,
   REASONING_EFFORT_VALUES,
   applyRequestParamsWithEffort,
+  clampReasoningEffortToSpecs,
   isReasoningEffort,
   resolveEffectiveReasoningEffort,
   resolveReasoningEffort,

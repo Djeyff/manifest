@@ -1168,30 +1168,49 @@ export class ProxyService {
       const headerTier = headers
         ? await this.resolveService.resolveHeaderTier(agentId, tenantId, headers)
         : null;
+      // Non-OpenAI header-tier overrides (e.g. `outer-*-volume` / `outer-aux`
+      // pinned to MiniMax/Alibaba) are operator tier locks and must not be
+      // bypassed by a client-supplied Codex reasoning alias.
+      if (headerTier?.route && headerTier.route.provider !== 'openai') {
+        return headerTier;
+      }
       const models = await this.modelDiscovery.getModelsForAgent(tenantId, agentId);
+      const subscriptionModelId = `openai/${reasoningAlias.canonicalModel}${SUBSCRIPTION_MODEL_SUFFIX}`;
       const baseRoute =
+        routeForOpenAiModelId(subscriptionModelId, models) ??
         subscriptionPreferredRoute(reasoningAlias.canonicalModel, models) ??
-        (await this.resolveConnectedExplicitModel(
-          agentId,
-          tenantId,
-          `openai/${reasoningAlias.canonicalModel}${SUBSCRIPTION_MODEL_SUFFIX}`,
-        ));
+        (await this.resolveConnectedExplicitModel(agentId, tenantId, subscriptionModelId));
       if (!baseRoute) return null;
+      const inheritedKeyLabel =
+        headerTier?.route?.provider === baseRoute.provider &&
+        headerTier?.route?.authType === baseRoute.authType
+          ? headerTier.route.keyLabel
+          : undefined;
       const pinned = await this.resolveService.pinRouteKeyLabel(agentId, tenantId, {
         ...baseRoute,
+        ...(inheritedKeyLabel ? { keyLabel: inheritedKeyLabel } : {}),
         model: reasoningAlias.canonicalModel,
         reasoning_effort: reasoningAlias.reasoningEffort,
       });
+      const pinnedModel = normalizeProviderModel(pinned.provider, pinned.model).toLowerCase();
+      const filteredFallbacks = (headerTier?.fallback_routes ?? []).filter(
+        (hop) =>
+          !(
+            hop.provider === pinned.provider &&
+            hop.authType === pinned.authType &&
+            normalizeProviderModel(hop.provider, hop.model).toLowerCase() === pinnedModel
+          ),
+      );
       return {
         ...(headerTier ?? {
           tier: 'default' as const,
-          fallback_routes: null,
           response_mode: DEFAULT_RESPONSE_MODE,
           confidence: 1,
           score: 0,
           reason: 'default' as const,
         }),
         route: pinned,
+        fallback_routes: filteredFallbacks.length > 0 ? filteredFallbacks : null,
         tier_reasoning_effort: reasoningAlias.reasoningEffort,
         explicit_model_override: false,
       };

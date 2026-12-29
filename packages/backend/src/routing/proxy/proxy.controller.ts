@@ -193,6 +193,7 @@ export class ProxyController {
     ];
     const seen = new Set(data.map((model) => model.id));
 
+    const capabilitiesByModelRef = new Map<object, OpenAiModelCapabilities>();
     for (const model of models) {
       const id = openAiModelId(model);
       if (seen.has(id)) continue;
@@ -219,7 +220,10 @@ export class ProxyController {
           this.modelsDevSync,
         );
         const modelCapabilities = openAiModelCapabilities({ ...model, ...resolved });
-        if (modelCapabilities) entry.capabilities = modelCapabilities;
+        if (modelCapabilities) {
+          entry.capabilities = modelCapabilities;
+          capabilitiesByModelRef.set(model, modelCapabilities);
+        }
       }
       if (includeCost) {
         const modelCost = openAiModelCost(model.inputPricePerToken, model.outputPricePerToken);
@@ -231,14 +235,38 @@ export class ProxyController {
     for (const alias of synthesizedReasoningModelAliases(models)) {
       if (seen.has(alias.id)) continue;
       seen.add(alias.id);
-      data.push({
+      const aliasEntry: OpenAiModelObject = {
         id: alias.id,
         object: 'model',
         created: MODEL_CREATED_UNKNOWN,
         owned_by: alias.ownedBy,
         canonical_model: alias.canonicalModel,
         reasoning_effort: alias.reasoningEffort,
-      });
+      };
+      const src = alias.sourceModel;
+      if (src.contextWindowSource === 'runtime') aliasEntry.context_length = src.contextWindow;
+      if (includeRouteMetadata) {
+        aliasEntry.provider_model_id = src.id;
+        aliasEntry.auth_type = src.authType;
+      }
+      if (includeCapabilities) {
+        let modelCapabilities = capabilitiesByModelRef.get(src);
+        if (!modelCapabilities) {
+          const resolved = await resolveModelCapabilityMetadata(
+            src,
+            this.providerParamSpecs,
+            this.modelsDevSync,
+          );
+          modelCapabilities = openAiModelCapabilities({ ...src, ...resolved }) ?? undefined;
+          if (modelCapabilities) capabilitiesByModelRef.set(src, modelCapabilities);
+        }
+        if (modelCapabilities) aliasEntry.capabilities = modelCapabilities;
+      }
+      if (includeCost) {
+        const modelCost = openAiModelCost(src.inputPricePerToken, src.outputPricePerToken);
+        if (modelCost) aliasEntry.cost = modelCost;
+      }
+      data.push(aliasEntry);
     }
 
     return {

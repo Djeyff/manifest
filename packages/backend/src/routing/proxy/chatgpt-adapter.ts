@@ -6,6 +6,7 @@
  */
 
 import { randomUUID } from 'crypto';
+import type { RequestParamDefaults } from 'manifest-shared';
 
 import {
   convertAssistantToolCalls,
@@ -73,6 +74,7 @@ export interface ToResponsesRequestOptions {
    * hits ~99% prefix cache.
    */
   hoistInstructionsToDeveloperInput?: boolean;
+  savedRequestParams?: RequestParamDefaults;
 }
 
 export function toResponsesRequest(
@@ -151,7 +153,16 @@ export function toResponsesRequest(
     request.prompt_cache_key = body.prompt_cache_key;
   }
 
-  if (isObjectRecord(body.reasoning)) {
+  if (
+    typeof options.savedRequestParams?.reasoning_effort === 'string' &&
+    typeof body.reasoning_effort === 'string'
+  ) {
+    request.reasoning = {
+      ...(options.mapReasoningEffort ? { summary: 'auto' } : {}),
+      ...(isObjectRecord(body.reasoning) ? body.reasoning : {}),
+      effort: body.reasoning_effort,
+    };
+  } else if (isObjectRecord(body.reasoning)) {
     request.reasoning = body.reasoning;
   } else if (options.mapReasoningEffort && typeof body.reasoning_effort === 'string') {
     request.reasoning = { effort: body.reasoning_effort, summary: 'auto' };

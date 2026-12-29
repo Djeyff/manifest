@@ -22,8 +22,11 @@ export const REASONING_EFFORT_VALUES = [
 
 export type ReasoningEffort = (typeof REASONING_EFFORT_VALUES)[number];
 
-/** Storage/param path of the reasoning-effort knob (matches the MPS spec path). */
+/** Storage/param path of the reasoning-effort knob (matches Chat Completions MPS spec path). */
 export const REASONING_EFFORT_PARAM_PATH = 'reasoning_effort';
+
+/** Responses API MPS spec path used by OpenAI Codex subscription models (`reasoning.effort`). */
+export const RESPONSES_REASONING_EFFORT_PARAM_PATH = 'reasoning.effort';
 
 export function isReasoningEffort(value: unknown): value is ReasoningEffort {
   return (
@@ -59,13 +62,52 @@ export function resolveReasoningEffort(sources: ReasoningEffortSources): Reasoni
   return null;
 }
 
+function findReasoningEffortSpec(
+  specs: readonly ProviderParamSpec[],
+): ProviderParamSpec | undefined {
+  return specs.find(
+    (spec) =>
+      spec.path === REASONING_EFFORT_PARAM_PATH ||
+      spec.path === RESPONSES_REASONING_EFFORT_PARAM_PATH,
+  );
+}
+
 /**
  * Does this route's param spec list accept the reasoning-effort knob? Only
- * models whose catalog entry declares the knob may receive it on the wire —
- * every other model would reject or silently drop the field.
+ * models whose catalog entry declares the knob (`reasoning_effort` or
+ * `reasoning.effort`) may receive it on the wire — every other model would
+ * reject or silently drop the field.
  */
 export function supportsReasoningEffort(specs: readonly ProviderParamSpec[]): boolean {
-  return specs.some((spec) => spec.path === REASONING_EFFORT_PARAM_PATH);
+  return findReasoningEffortSpec(specs) !== undefined;
+}
+
+/**
+ * Clamp a resolved reasoning effort to the enum values enumerated on the
+ * matched MPS spec (when present). If `effort` is higher than the model's max
+ * (e.g. `'max'` on `gpt-6-luna` / `gpt-6.3-astra` whose ceiling is `'xhigh'`),
+ * clamp downward to the nearest supported non-`'none'` effort level.
+ */
+export function clampReasoningEffortToSpecs(
+  effort: ReasoningEffort,
+  specs: readonly ProviderParamSpec[],
+): ReasoningEffort {
+  const spec = findReasoningEffortSpec(specs);
+  if (!spec || !Array.isArray(spec.values) || spec.values.length === 0) return effort;
+  const supported = spec.values.filter(isReasoningEffort);
+  if (supported.length === 0 || supported.includes(effort)) return effort;
+
+  const targetIdx = REASONING_EFFORT_VALUES.indexOf(effort);
+  for (let i = targetIdx - 1; i >= 0; i--) {
+    const candidate = REASONING_EFFORT_VALUES[i];
+    if (effort !== 'none' && candidate === 'none') continue;
+    if (supported.includes(candidate)) return candidate;
+  }
+  for (let i = targetIdx + 1; i < REASONING_EFFORT_VALUES.length; i++) {
+    const candidate = REASONING_EFFORT_VALUES[i];
+    if (supported.includes(candidate)) return candidate;
+  }
+  return supported[0];
 }
 
 /**
@@ -86,14 +128,20 @@ export function resolveEffectiveReasoningEffort(
   sources: Pick<ReasoningEffortSources, 'hop' | 'tier'>,
 ): ReasoningEffort | null {
   if (!supportsReasoningEffort(specs)) return null;
-  const panelValue = defaults ? getParamValue(defaults, REASONING_EFFORT_PARAM_PATH) : undefined;
-  const clientValue = getParamValue(body, REASONING_EFFORT_PARAM_PATH);
-  return resolveReasoningEffort({
+  const panelValue = defaults
+    ? (getParamValue(defaults, REASONING_EFFORT_PARAM_PATH) ??
+      getParamValue(defaults, RESPONSES_REASONING_EFFORT_PARAM_PATH))
+    : undefined;
+  const clientValue =
+    getParamValue(body, REASONING_EFFORT_PARAM_PATH) ??
+    getParamValue(body, RESPONSES_REASONING_EFFORT_PARAM_PATH);
+  const resolved = resolveReasoningEffort({
     hop: sources.hop,
     tier: sources.tier,
     panel: typeof panelValue === 'string' ? panelValue : null,
     client: typeof clientValue === 'string' ? clientValue : null,
   });
+  return resolved ? clampReasoningEffortToSpecs(resolved, specs) : null;
 }
 
 /**

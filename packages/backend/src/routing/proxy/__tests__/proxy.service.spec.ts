@@ -3496,5 +3496,98 @@ describe('ProxyService — orchestration', () => {
         true,
       );
     });
+
+    it('resolves 1-tap reasoning aliases with keyLabel preservation, deduplicated fallbacks, and non-OpenAI tier-lock protection (P1-2)', async () => {
+      modelDiscovery.getModelsForAgent.mockResolvedValue([
+        discoveredModel({ id: 'gpt-6.3-astra', provider: 'openai', authType: 'subscription' }),
+        discoveredModel({ id: 'gpt-6-luna', provider: 'openai', authType: 'subscription' }),
+      ]);
+      openaiOauth.unwrapToken.mockResolvedValue({
+        accessToken: 'oauth-access',
+        accountId: 'acct-1',
+      } as never);
+      fallbackService.tryForwardToProvider.mockResolvedValue({
+        response: okResponse(),
+        isGoogle: false,
+        isAnthropic: false,
+        isChatGpt: false,
+      });
+
+      // 1) Selecting gpt-6-luna-low on outer-retena deduplicates gpt-6-luna from fallback_routes and preserves keyLabel.
+      resolveService.resolveHeaderTier.mockResolvedValueOnce({
+        tier: 'complex',
+        header_tier_id: 'ht-retena',
+        header_tier_name: 'kaan-retena',
+        route: {
+          provider: 'openai',
+          authType: 'subscription',
+          model: 'gpt-6-luna',
+          keyLabel: 'ProWalletA',
+        },
+        fallback_routes: [{ provider: 'openai', authType: 'subscription', model: 'gpt-6-luna' }],
+        confidence: 1,
+        score: 0,
+        reason: 'header_tier',
+      } as never);
+      await svc.proxyRequest(
+        baseOpts({
+          apiMode: 'responses',
+          headers: { 'x-manifest-tier': 'outer-retena' },
+          body: { model: 'gpt-6-luna-low', input: 'hello' } as never,
+        }),
+      );
+      expect(resolveService.pinRouteKeyLabel).toHaveBeenCalledWith(
+        'agent-1',
+        'tenant-1',
+        expect.objectContaining({
+          provider: 'openai',
+          authType: 'subscription',
+          model: 'gpt-6-luna',
+          keyLabel: 'ProWalletA',
+          reasoning_effort: 'low',
+        }),
+      );
+      expect(fallbackService.tryForwardToProvider).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          model: 'gpt-6-luna',
+          hopReasoningEffort: 'low',
+          chainFallbacks: [],
+        }),
+      );
+
+      // 2) Non-OpenAI volume/aux header tier lock cannot be spoofed by passing gpt-6.3-astra-max.
+      resolveService.resolveHeaderTier.mockResolvedValueOnce({
+        tier: 'simple',
+        header_tier_id: 'ht-vol',
+        header_tier_name: 'kaan-retena-volume',
+        route: {
+          provider: 'minimax',
+          authType: 'subscription',
+          model: 'MiniMax-M3.1-Flash',
+          reasoning_effort: 'low',
+        },
+        fallback_routes: null,
+        confidence: 1,
+        score: 0,
+        reason: 'header_tier',
+      } as never);
+      minimaxOauth.unwrapToken.mockResolvedValue({ accessToken: 'mm-oauth' } as never);
+      await svc.proxyRequest(
+        baseOpts({
+          headers: { 'x-manifest-tier': 'outer-retena-volume' },
+          body: {
+            model: 'gpt-6.3-astra-max',
+            messages: [{ role: 'user', content: 'hi' }],
+          },
+        }),
+      );
+      expect(fallbackService.tryForwardToProvider).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          provider: 'minimax',
+          model: 'MiniMax-M3.1-Flash',
+          hopReasoningEffort: 'low',
+        }),
+      );
+    });
   });
 });

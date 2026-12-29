@@ -16,6 +16,12 @@ export interface ChatGptResponseQualifierOptions {
   downstreamFormat: DownstreamFormat;
   timeoutMs?: number;
   maxBufferSize?: number;
+  /**
+   * Maximum cumulative extension above `baseDeadline` while non-whitespace
+   * `response.reasoning_summary*.delta` events continue arriving every `<30s`.
+   * Defaults to `CODEX_REASONING_GRACE_MS` (30s); raised up to 180s on `xhigh`/`max`.
+   */
+  maxReasoningGraceMs?: number;
 }
 
 interface ParsedEvent {
@@ -267,9 +273,15 @@ export async function qualifyChatGptResponse(
 
   const timeoutMs = options.timeoutMs ?? CODEX_SEMANTIC_OUTPUT_TIMEOUT_MS;
   const maxBufferSize = options.maxBufferSize ?? DEFAULT_REPLAY_BUFFER_SIZE;
+  const maxReasoningGraceMs = Math.max(
+    CODEX_REASONING_GRACE_MS,
+    options.maxReasoningGraceMs ?? CODEX_REASONING_GRACE_MS,
+  );
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
-  const parser = createSsePayloadParser({ maxBufferSize: DEFAULT_MAX_SSE_BUFFER_SIZE });
+  const parser = createSsePayloadParser({
+    maxBufferSize: Math.min(maxBufferSize, DEFAULT_MAX_SSE_BUFFER_SIZE),
+  });
   const buffered: Uint8Array[] = [];
   const payloads: string[] = [];
   let bufferedSize = 0;
@@ -303,7 +315,7 @@ export async function qualifyChatGptResponse(
             now >= baseDeadline - CODEX_REASONING_GRACE_MS
           ) {
             semanticOutputDeadline = Math.min(
-              baseDeadline + CODEX_REASONING_GRACE_MS,
+              baseDeadline + maxReasoningGraceMs,
               Math.max(semanticOutputDeadline, now + CODEX_REASONING_GRACE_MS),
             );
             effectiveTimeoutMs = semanticOutputDeadline - startedAt;

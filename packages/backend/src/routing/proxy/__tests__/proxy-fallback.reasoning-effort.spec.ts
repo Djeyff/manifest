@@ -15,6 +15,7 @@ import { ModelPricingCacheService } from '../../../model-prices/model-pricing-ca
 import { AgentModelParamsService } from '../../routing-core/agent-model-params.service';
 import { ProviderParamSpecService } from '../../routing-core/provider-param-spec.service';
 import { AutofixService } from '../../autofix/autofix.service';
+import { toNativeResponsesRequest } from '../responses-adapter';
 import { getProviderParamSpecs, type ProviderParamSpecCatalog } from 'manifest-shared';
 
 // Keep stalled-stream fallback tests fast; only the fallback chain reads it.
@@ -44,6 +45,36 @@ const specCatalog: ProviderParamSpecCatalog = [
         label: 'Temperature',
         description: 'Sampling temperature.',
         group: 'sampling',
+      },
+    ],
+  },
+  {
+    provider: 'openai',
+    authType: 'subscription',
+    model: 'gpt-6.3-astra',
+    params: [
+      {
+        path: 'reasoning.effort',
+        type: 'enum',
+        label: 'Reasoning effort',
+        description: 'Codex Responses effort.',
+        values: ['none', 'low', 'medium', 'high', 'xhigh'],
+        group: 'reasoning',
+      },
+    ],
+  },
+  {
+    provider: 'openai',
+    authType: 'subscription',
+    model: 'gpt-6-luna',
+    params: [
+      {
+        path: 'reasoning_effort',
+        type: 'enum',
+        label: 'Reasoning effort',
+        description: 'Luna effort.',
+        values: ['low', 'medium', 'high', 'xhigh'],
+        group: 'reasoning',
       },
     ],
   },
@@ -241,5 +272,100 @@ describe('ProxyFallbackService reasoning-effort injection', () => {
     // No injection (catalog has no knob); the client-sent value passes
     // through untouched — provider wire translation owns stripping it.
     expect(forwardedBody().reasoning_effort).toBe('high');
+  });
+
+  it('overrides inbound Responses reasoning.effort=medium when hopReasoningEffort=xhigh on gpt-6.3-astra (P0-1)', async () => {
+    providerClient.forward.mockResolvedValue(okForward());
+    await service.tryForwardToProvider({
+      provider: 'openai',
+      apiKey: 'oauth-token',
+      model: 'gpt-6.3-astra',
+      body: {
+        model: 'gpt-6.3-astra-xhigh',
+        input: [{ role: 'user', content: [{ type: 'input_text', text: 'hi' }] }],
+        reasoning: { effort: 'medium' },
+      },
+      stream: true,
+      sessionKey: 'sess-astra',
+      authType: 'subscription',
+      apiMode: 'responses',
+      hopReasoningEffort: 'xhigh',
+      paramMergeContext: {
+        agentId: 'agent-1',
+        scopeKey: 'tier:default',
+        tierReasoningEffort: 'xhigh',
+      },
+    });
+    const call = providerClient.forward.mock.calls[0][0];
+    expect(call.savedRequestParams?.reasoning_effort).toBe('xhigh');
+    const wire = toNativeResponsesRequest(call.body, 'gpt-6.3-astra', {
+      mapReasoningSummary: true,
+      savedRequestParams: call.savedRequestParams,
+    });
+    expect(wire.reasoning).toEqual({ summary: 'auto', effort: 'xhigh' });
+    expect(wire).not.toHaveProperty('reasoning_effort');
+  });
+
+  it('strips foreign reasoning items on cross-model Responses fallback and skips compaction-sealed cross-model hops (P1-1)', async () => {
+    providerClient.forward.mockResolvedValue(okForward());
+    const uncompactedRes = await service.tryFallbacks(
+      'agent-1',
+      'tenant-1',
+      ['gpt-6-luna'],
+      {
+        model: 'gpt-6.3-astra',
+        input: [
+          { role: 'user', content: [{ type: 'input_text', text: 'hi' }] },
+          { type: 'reasoning', id: 'rs_1', encrypted_content: 'gAAAA_astra_only' },
+        ],
+      },
+      true,
+      'sess-fallback',
+      'gpt-6.3-astra',
+      undefined,
+      'openai',
+      'subscription',
+      undefined,
+      undefined,
+      'responses',
+      undefined,
+      [{ provider: 'openai', authType: 'subscription', model: 'gpt-6-luna', reasoning_effort: 'max' }],
+      { agentId: 'agent-1', scopeKey: 'tier:default', tierReasoningEffort: 'max' },
+    );
+    expect(uncompactedRes.success?.model).toBe('gpt-6-luna');
+    const fallbackCall = providerClient.forward.mock.calls[0][0];
+    expect(fallbackCall.body.input).toEqual([
+      { role: 'user', content: [{ type: 'input_text', text: 'hi' }] },
+    ]);
+    // Also clamps 'max' down to Luna's supported 'xhigh' ceiling.
+    expect(fallbackCall.savedRequestParams?.reasoning_effort).toBe('xhigh');
+
+    providerClient.forward.mockClear();
+    const compactedRes = await service.tryFallbacks(
+      'agent-1',
+      'tenant-1',
+      ['gpt-6-luna'],
+      {
+        model: 'gpt-6.3-astra',
+        input: [
+          { type: 'compaction', id: 'cmp_1', encrypted_content: 'gAAAA_astra_checkpoint' },
+          { role: 'user', content: [{ type: 'input_text', text: 'after checkpoint' }] },
+        ],
+      },
+      true,
+      'sess-compacted',
+      'gpt-6.3-astra',
+      undefined,
+      'openai',
+      'subscription',
+      undefined,
+      undefined,
+      'responses',
+      undefined,
+      [{ provider: 'openai', authType: 'subscription', model: 'gpt-6-luna' }],
+      { agentId: 'agent-1', scopeKey: 'tier:default' },
+    );
+    expect(compactedRes.success).toBeNull();
+    expect(providerClient.forward).not.toHaveBeenCalled();
   });
 });

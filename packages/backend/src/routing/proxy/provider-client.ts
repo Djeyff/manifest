@@ -226,6 +226,24 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
+function codexMaxReasoningGraceMs(wireRequestBody: Record<string, unknown>): number | undefined {
+  const reasoning = isRecord(wireRequestBody.reasoning) ? wireRequestBody.reasoning : undefined;
+  const effort = typeof reasoning?.effort === 'string' ? reasoning.effort : undefined;
+  if (effort === 'xhigh' || effort === 'max') return 180_000;
+  if (effort === 'high') return 90_000;
+  return undefined;
+}
+
+function codexFetchTimeoutMs(
+  endpointKey: string,
+  wireRequestBody: Record<string, unknown>,
+): number {
+  if (endpointKey !== 'openai-subscription') return PROVIDER_TIMEOUT_MS;
+  const graceMs = codexMaxReasoningGraceMs(wireRequestBody);
+  if (!graceMs) return PROVIDER_TIMEOUT_MS;
+  return Math.max(PROVIDER_TIMEOUT_MS, graceMs + 90_000);
+}
+
 /**
  * A Chat Completions reply with no choice at all carries no answer and breaks
  * SDKs that read `choices[0]`, so it fails like a provider error. A choice with
@@ -547,6 +565,10 @@ export class ProviderClient {
         }
       }
 
+      const maxReasoningGraceMs =
+        endpointKey === 'openai-subscription'
+          ? codexMaxReasoningGraceMs(wireRequestBody)
+          : undefined;
       const result = await this.executeFetch(
         url,
         finalHeaders,
@@ -564,6 +586,7 @@ export class ProviderClient {
             opts.apiMode === 'responses' ? responsesToolNames(body.tools) : undefined,
         },
         opts.provider,
+        codexFetchTimeoutMs(endpointKey, wireRequestBody),
       );
       const response =
         !stream &&
@@ -577,6 +600,7 @@ export class ProviderClient {
               ...result,
               response: await qualifyChatGptResponse(response, {
                 downstreamFormat: isResponses ? 'responses' : 'chat-completions',
+                ...(maxReasoningGraceMs !== undefined ? { maxReasoningGraceMs } : {}),
               }),
             }
           : { ...result, response };
@@ -974,6 +998,7 @@ export class ProviderClient {
                 endpointKey === 'xai-responses',
               mapReasoningEffort: mapReasoningSummary,
               hoistInstructionsToDeveloperInput,
+              savedRequestParams: ctx.savedRequestParams,
             });
       // Codex & OpenAI Responses accept explicit or whole-factory Priority Fast Mode.
       // Strip service_tier on any non-OpenAI Responses hop.
@@ -1135,6 +1160,7 @@ export class ProviderClient {
       responsesToolNames?: ResponsesToolNames;
     },
     provider: string,
+    timeoutMs: number = PROVIDER_TIMEOUT_MS,
   ): Promise<ForwardResult> {
     let fetchSignal: AbortSignal;
     let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -1145,12 +1171,12 @@ export class ProviderClient {
         const timeoutError = new Error('Upstream provider request timed out');
         timeoutError.name = 'TimeoutError';
         timeoutController?.abort(timeoutError);
-      }, PROVIDER_TIMEOUT_MS);
+      }, timeoutMs);
       fetchSignal = signal
         ? AbortSignal.any([timeoutController.signal, signal])
         : timeoutController.signal;
     } else {
-      const timeoutSignal = AbortSignal.timeout(PROVIDER_TIMEOUT_MS);
+      const timeoutSignal = AbortSignal.timeout(timeoutMs);
       fetchSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
     }
 

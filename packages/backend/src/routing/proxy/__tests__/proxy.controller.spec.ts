@@ -393,6 +393,42 @@ describe('ProxyController', () => {
     });
   });
 
+  it('copies optional route_metadata, context_length, and capabilities onto synthesized reasoning aliases (P2-5)', async () => {
+    modelDiscovery.getModelsForAgent.mockResolvedValue([
+      makeDiscoveredModel({
+        id: 'gpt-6.3-astra',
+        provider: 'openai',
+        authType: 'subscription',
+        contextWindow: 272000,
+        contextWindowSource: 'runtime',
+        inputModalities: ['text', 'image'],
+        outputModalities: ['text'],
+        capabilities: ['text', 'image', 'stream', 'tools'],
+        supportedEndpoints: ['/responses'],
+      }),
+    ]);
+
+    const res = await controller.models(mockRequest({}) as never, 'true', undefined, 'true');
+    const xhigh = res.data.find((m) => m.id === 'gpt-6.3-astra-xhigh');
+    expect(xhigh).toEqual({
+      id: 'gpt-6.3-astra-xhigh',
+      object: 'model',
+      created: 0,
+      owned_by: 'openai',
+      canonical_model: 'gpt-6.3-astra',
+      reasoning_effort: 'xhigh',
+      context_length: 272000,
+      provider_model_id: 'gpt-6.3-astra',
+      auth_type: 'subscription',
+      capabilities: {
+        features: ['stream', 'tools'],
+        input_modalities: ['text', 'image'],
+        output_modalities: ['text'],
+        supported_endpoints: ['/responses'],
+      },
+    });
+  });
+
   it('should expose capability metadata when ?capabilities=true, preserving subscription ids', async () => {
     modelDiscovery.getModelsForAgent.mockResolvedValue([
       makeDiscoveredModel({
