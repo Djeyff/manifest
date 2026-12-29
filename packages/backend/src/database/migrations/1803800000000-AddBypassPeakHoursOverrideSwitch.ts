@@ -41,14 +41,14 @@ export class AddBypassPeakHoursOverrideSwitch1803800000000 implements MigrationI
             DROP CONSTRAINT IF EXISTS "CHK_wallet_overrides_switch_key";
           ALTER TABLE "wallet_overrides"
             ADD CONSTRAINT "CHK_wallet_overrides_switch_key"
-            CHECK ("switch_key" IN ('exempt_curfew', 'exempt_daily_quota', 'ignore_5h_pace'));
+            CHECK ("switch_key" IN ('exempt_curfew', 'exempt_daily_quota', 'ignore_5h_pace')) NOT VALID;
         END IF;
         IF to_regclass('public.wallet_override_audit') IS NOT NULL THEN
           ALTER TABLE "wallet_override_audit"
             DROP CONSTRAINT IF EXISTS "CHK_wallet_override_audit_switch_key";
           ALTER TABLE "wallet_override_audit"
             ADD CONSTRAINT "CHK_wallet_override_audit_switch_key"
-            CHECK ("switch_key" IN ('exempt_curfew', 'exempt_daily_quota', 'ignore_5h_pace'));
+            CHECK ("switch_key" IN ('exempt_curfew', 'exempt_daily_quota', 'ignore_5h_pace')) NOT VALID;
         END IF;
       END $$
     `);

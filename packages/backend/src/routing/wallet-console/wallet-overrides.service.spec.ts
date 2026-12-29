@@ -2,7 +2,11 @@ import { BadRequestException, ForbiddenException, NotFoundException } from '@nes
 import { Wallet } from '../../entities/wallet.entity';
 import { DecisionLedgerService } from './decision-ledger.service';
 import { WalletConsoleService } from './wallet-console.service';
-import { WalletOverridesService, computeNextCurfewIso } from './wallet-overrides.service';
+import {
+  WalletOverridesService,
+  computeNextCurfewIso,
+  normalizeOverrideWalletKey,
+} from './wallet-overrides.service';
 
 interface RepoHarness<T> {
   rows: T[];
@@ -342,5 +346,53 @@ describe('WalletOverridesService (RET-1069)', () => {
     const aliGroup = afterExpiry.wallets.find((w) => w.wallet_id === 'w-alibaba')!;
     expect(aliGroup.switches.bypass_peak_hours.enabled).toBe(false);
     expect(aliGroup.switches.bypass_peak_hours.expired).toBe(true);
+  });
+
+  it('normalizes decorated DB wallet names into canonical family keys in active_overrides (RET-1448 P1-1)', async () => {
+    expect(normalizeOverrideWalletKey('ALIBABA (Qwen)')).toBe('alibaba');
+    expect(normalizeOverrideWalletKey('ALIBABA (Qwen Personal Pro)')).toBe('alibaba');
+    expect(normalizeOverrideWalletKey('ALIBABA · Monthly')).toBe('alibaba');
+    expect(normalizeOverrideWalletKey('CODEX (OpenAI Pro 100)')).toBe('openai');
+    expect(normalizeOverrideWalletKey('MM (MiniMax)')).toBe('minimax');
+    expect(normalizeOverrideWalletKey(null, 'w-alibaba')).toBe('alibaba');
+    expect(normalizeOverrideWalletKey('', 'w-openai')).toBe('openai');
+
+    const { service, walletRepo } = buildHarness();
+    walletRepo.rows.push(
+      Object.assign(new Wallet(), {
+        id: 'w-alibaba',
+        tenant_id: 't-1',
+        name: 'ALIBABA (Qwen Personal Pro)',
+        color: '#f97316',
+      }) as unknown as Record<string, unknown>,
+      Object.assign(new Wallet(), {
+        id: 'w-codex',
+        tenant_id: 't-1',
+        name: 'CODEX (OpenAI Pro 100)',
+        color: '#10b981',
+      }) as unknown as Record<string, unknown>,
+    );
+
+    const now = new Date('2026-12-29T12:00:00.000Z');
+    await service.setOverride(
+      't-1',
+      'owner-1',
+      'w-alibaba',
+      'bypass_peak_hours',
+      { enabled: true, expiry_mode: 'manual' },
+      now,
+    );
+    await service.setOverride(
+      't-1',
+      'owner-1',
+      'w-codex',
+      'exempt_daily_quota',
+      { enabled: true, expiry_mode: 'manual' },
+      now,
+    );
+
+    const listed = await service.listOverrides('t-1', 'owner-1', now);
+    expect(listed.active_overrides.alibaba?.bypass_peak_hours?.enabled).toBe(true);
+    expect(listed.active_overrides.openai?.exempt_daily_quota?.enabled).toBe(true);
   });
 });

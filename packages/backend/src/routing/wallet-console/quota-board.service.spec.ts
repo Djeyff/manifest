@@ -1,5 +1,6 @@
 import { QuotaBoardService } from './quota-board.service';
 import { WalletConsoleService } from './wallet-console.service';
+import { WalletOverridesService } from './wallet-overrides.service';
 
 const TENANT = 'tenant-1';
 const OWNER = 'user-1';
@@ -191,5 +192,64 @@ describe('QuotaBoardService (RET-720)', () => {
     expect(openai.pace_gear).toBe('conserve');
     expect(alibaba.margin_pct).toBeGreaterThanOrEqual(8);
     expect(openai.margin_pct).toBeLessThan(-5);
+  });
+
+  it('uses 30-day window for Alibaba monthly reset and degrades fail-closed when overrides table fails (RET-1448 P1-2/P1-3)', async () => {
+    const now = Date.now();
+    const inSixDays = new Date(now + 6 * 24 * 60 * 60 * 1000).toISOString();
+    const quota = fakeQuota({
+      labels: {
+        ALI: {
+          label: 'ALI',
+          five_h_pct_left: 90,
+          weekly_pct_left: 31.94,
+          five_h_reset_at: null,
+          weekly_reset_at: inSixDays,
+          plan_level: 'pro',
+          subscription_status: 'active',
+          seen_at: new Date(now).toISOString(),
+          error: null,
+        },
+      },
+    });
+    const consoleSvc = {
+      assertOwner: jest.fn(async () => undefined),
+      listWallets: jest.fn(async () => [
+        {
+          wallet: {
+            id: 'w-alibaba',
+            name: 'ALIBABA (Qwen Personal Pro)',
+            color: 'amber',
+            member_keys: [{ tenant_provider_id: 'tp-ali', label: 'ALI', provider: 'alibaba' }],
+          },
+          settings: {
+            wallet_id: 'w-alibaba',
+            tenant_id: TENANT,
+            drain_day_enabled: false,
+            priority: 100,
+            parked: false,
+            kill_switch_fallback: false,
+            daily_lines: null,
+            updated_at: new Date(now).toISOString(),
+            updated_by_user_id: OWNER,
+          },
+        },
+      ]),
+    } as unknown as WalletConsoleService;
+
+    const brokenOverrides = {
+      listOverrides: jest.fn(async () => {
+        throw new Error('relation "wallet_overrides" does not exist');
+      }),
+    } as unknown as WalletOverridesService;
+
+    const service = new QuotaBoardService(quota as never, consoleSvc, brokenOverrides);
+    const board = await service.board(TENANT, OWNER);
+    const alibaba = board.wallets[0];
+    // 6 days remaining out of 30 -> 20% expected -> 31.94 - 20 = +11.94 -> cruise!
+    expect(alibaba.expected_left_pct).toBeCloseTo(20, 0);
+    expect(alibaba.margin_pct).toBeGreaterThanOrEqual(10);
+    expect(alibaba.pace_gear).toBe('cruise');
+    expect(brokenOverrides.listOverrides).toHaveBeenCalledTimes(1);
   });
 });

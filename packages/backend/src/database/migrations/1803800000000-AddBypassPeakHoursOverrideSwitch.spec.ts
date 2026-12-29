@@ -19,12 +19,12 @@ describe('AddBypassPeakHoursOverrideSwitch1803800000000', () => {
     );
   });
 
-  it('reverts switch_key check constraints back to the 3 original switches', async () => {
+  it('reverts switch_key check constraints back to the 3 original switches with NOT VALID', async () => {
     const sql = await run('down');
     expect(sql).toHaveLength(1);
     const joined = sql.join('\n');
     expect(joined).toContain(
-      `CHECK ("switch_key" IN ('exempt_curfew', 'exempt_daily_quota', 'ignore_5h_pace'))`,
+      `CHECK ("switch_key" IN ('exempt_curfew', 'exempt_daily_quota', 'ignore_5h_pace')) NOT VALID`,
     );
     expect(joined).not.toContain('bypass_peak_hours');
   });

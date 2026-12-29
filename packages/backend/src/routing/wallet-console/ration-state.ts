@@ -88,6 +88,10 @@ export interface RationDecision {
   drain_window?: boolean;
   day_index?: number;
   day_number?: number;
+  /** Total days in this account's ration window (e.g. 7 for weekly, 30 for monthly). */
+  total_days?: number | null;
+  /** Published remaining days in this account's ration window. */
+  remaining_days?: number | null;
   ration_model?: string;
   release_stage?: string | null;
   binding_dimension?: string | null;

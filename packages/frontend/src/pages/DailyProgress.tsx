@@ -183,7 +183,7 @@ export default function DailyProgress() {
                         <div class="wc-progress-block__badges">
                           <Show when={block.pace_gear}>
                             {(gear) => {
-                              const badge = paceGearBadge(gear());
+                              const badge = () => paceGearBadge(gear());
                               return (
                                 <span
                                   title={
@@ -193,7 +193,7 @@ export default function DailyProgress() {
                                       : undefined
                                   }
                                 >
-                                  <Pill tone={badge.tone}>{badge.label}</Pill>
+                                  <Pill tone={badge().tone}>{badge().label}</Pill>
                                 </span>
                               );
                             }}

@@ -338,8 +338,19 @@ export default function LoadBalancer() {
                         <div style="display:flex;gap:6px;align-items:center">
                           <Show when={card.pace_gear}>
                             {(gear) => {
-                              const badge = paceGearBadge(gear());
-                              return <Pill tone={badge.tone}>{badge.label}</Pill>;
+                              const badge = () => paceGearBadge(gear());
+                              return (
+                                <span
+                                  title={
+                                    typeof card.expected_left_pct === 'number' &&
+                                    typeof card.margin_pct === 'number'
+                                      ? `Expected ${card.expected_left_pct.toFixed(1)}% left · margin ${card.margin_pct >= 0 ? '+' : ''}${card.margin_pct.toFixed(1)}%`
+                                      : undefined
+                                  }
+                                >
+                                  <Pill tone={badge().tone}>{badge().label}</Pill>
+                                </span>
+                              );
                             }}
                           </Show>
                           <Pill tone={tone(card)}>{card.state.label}</Pill>

@@ -1,7 +1,7 @@
-import { Injectable, Optional } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { readRationState, RationDecision, RationRollover, RationState } from './ration-state';
 import { WalletConsoleService } from './wallet-console.service';
-import { WalletOverridesService } from './wallet-overrides.service';
+import { normalizeOverrideWalletKey, WalletOverridesService } from './wallet-overrides.service';
 
 /**
  * Daily budget view (RET-720 scope c → D-2026-11-22-11).
@@ -26,6 +26,8 @@ import { WalletOverridesService } from './wallet-overrides.service';
 export const WORKING_DAY_HOURS = 18;
 /** Standard weekly ration window length in days. */
 export const RATION_WEEK_DAYS = 7;
+/** Standard monthly ration window length in days (e.g. Alibaba monthly pool). */
+export const RATION_MONTH_DAYS = 30;
 
 export type WalletPaceGear = 'cruise' | 'normal' | 'conserve';
 
@@ -40,6 +42,66 @@ export interface WalletPaceGearResult {
   expected_left_pct: number;
   margin_pct: number;
   pace_gear: WalletPaceGear;
+}
+
+export interface ResolveWalletWindowInput {
+  walletName?: string | null;
+  accountName?: string | null;
+  provider?: string | null;
+  rationModel?: string | null;
+  totalDays?: number | null;
+  remainingDays?: number | null;
+  dayNumber?: number | null;
+  dayIndex?: number | null;
+  resetAtIso?: string | null;
+  nowMs?: number;
+}
+
+/**
+ * Single source of truth for per-wallet window length (`totalDays`: 30 for monthly
+ * pools like Alibaba, 7 for weekly pools) and `remainingDays` without clamping
+ * monthly pools to 7 (RET-1448).
+ */
+export function resolveWalletWindowDays(
+  input: ResolveWalletWindowInput,
+): { totalDays: number; remainingDays: number } | null {
+  let totalDays: number;
+  if (
+    typeof input.totalDays === 'number' &&
+    Number.isFinite(input.totalDays) &&
+    input.totalDays > 0
+  ) {
+    totalDays = input.totalDays;
+  } else {
+    const isMonthly =
+      (typeof input.dayNumber === 'number' && input.dayNumber > RATION_WEEK_DAYS) ||
+      (typeof input.dayIndex === 'number' && input.dayIndex >= RATION_WEEK_DAYS) ||
+      /month|30d/i.test(input.rationModel ?? '') ||
+      normalizeOverrideWalletKey(input.walletName) === 'alibaba' ||
+      /alibaba|qwen|dashscope/i.test(input.accountName ?? '') ||
+      /alibaba|qwen|dashscope/i.test(input.provider ?? '');
+    totalDays = isMonthly ? RATION_MONTH_DAYS : RATION_WEEK_DAYS;
+  }
+
+  let remainingDays: number | null = null;
+  if (typeof input.remainingDays === 'number' && Number.isFinite(input.remainingDays)) {
+    remainingDays = Math.max(0, Math.min(totalDays, input.remainingDays));
+  } else if (input.resetAtIso) {
+    const resetMs = Date.parse(input.resetAtIso);
+    if (Number.isFinite(resetMs)) {
+      const nowMs = input.nowMs ?? Date.now();
+      remainingDays = Math.max(0, Math.min(totalDays, (resetMs - nowMs) / (24 * 60 * 60 * 1000)));
+    }
+  }
+  if (remainingDays === null) {
+    if (typeof input.dayNumber === 'number' && Number.isFinite(input.dayNumber)) {
+      remainingDays = Math.max(0, Math.min(totalDays, totalDays - input.dayNumber));
+    } else if (typeof input.dayIndex === 'number' && Number.isFinite(input.dayIndex)) {
+      remainingDays = Math.max(0, Math.min(totalDays, totalDays - (input.dayIndex + 1)));
+    }
+  }
+  if (remainingDays === null) return null;
+  return { totalDays, remainingDays };
 }
 
 function round2(value: number): number {
@@ -195,6 +257,8 @@ function num(value: unknown): number | null {
 
 @Injectable()
 export class BudgetDailyService {
+  private readonly logger = new Logger(BudgetDailyService.name);
+
   constructor(
     private readonly console: WalletConsoleService,
     @Optional() private readonly overrides?: WalletOverridesService,
@@ -207,11 +271,17 @@ export class BudgetDailyService {
 
     const exemptWalletIds = new Set<string>();
     if (this.overrides) {
-      const ovr = await this.overrides.listOverrides(tenantId, userId);
-      for (const item of ovr.active) {
-        if (item.switch_key === 'exempt_daily_quota' && item.enabled) {
-          exemptWalletIds.add(item.wallet_id);
+      try {
+        const ovr = await this.overrides.listOverrides(tenantId, userId);
+        for (const item of ovr.active) {
+          if (item.switch_key === 'exempt_daily_quota' && item.enabled) {
+            exemptWalletIds.add(item.wallet_id);
+          }
         }
+      } catch (error) {
+        this.logger.warn(
+          `budget-daily: override lookup failed (fail-closed to no exemptions): ${error}`,
+        );
       }
     }
 
@@ -298,28 +368,20 @@ export class BudgetDailyService {
         (num(status.spent_week_pct) !== null
           ? Math.max(0, Math.min(100, 100 - num(status.spent_week_pct)!))
           : null);
-      const dayNumber = num(decision.day_number);
-      const dayIndex = num(decision.day_index);
-      const remainingDays =
-        dayNumber !== null
-          ? Math.max(
-              0,
-              Math.min(
-                RATION_WEEK_DAYS,
-                workingHoursLeft !== null
-                  ? RATION_WEEK_DAYS - dayNumber + workingHoursLeft / WORKING_DAY_HOURS
-                  : RATION_WEEK_DAYS - dayNumber + 1,
-              ),
-            )
-          : dayIndex !== null
-            ? Math.max(0, Math.min(RATION_WEEK_DAYS, RATION_WEEK_DAYS - dayIndex))
-            : null;
+      const windowDays = resolveWalletWindowDays({
+        accountName: name,
+        rationModel: decision.ration_model ?? null,
+        totalDays: num(decision.total_days),
+        remainingDays: num(decision.remaining_days),
+        dayNumber: num(decision.day_number),
+        dayIndex: num(decision.day_index),
+      });
       const paceGear =
-        actualLeftPct !== null && remainingDays !== null
+        actualLeftPct !== null && windowDays !== null
           ? computeWalletPaceGear({
               actualLeftPct,
-              remainingDays,
-              totalDays: RATION_WEEK_DAYS,
+              remainingDays: windowDays.remainingDays,
+              totalDays: windowDays.totalDays,
               exemptDailyQuota: exemptAccounts.has(name),
             })
           : null;
@@ -380,43 +442,37 @@ export class BudgetDailyService {
     const accountByName = new Map(accounts.map((a) => [a.account, a]));
     for (const wallet of wallets) {
       let tightestActualLeft: number | null = null;
-      let matchingRemainingDays: number | null = null;
+      let matchingWindow: { totalDays: number; remainingDays: number } | null = null;
       for (const accountName of wallet.accounts) {
         const acct = accountByName.get(accountName);
         if (!acct) continue;
+        const rawDecision = ration.accounts[accountName]?.decision;
         const acctActualLeft =
           acct.weekly_headroom_pct ??
           (acct.spent_week_pct !== null
             ? Math.max(0, Math.min(100, 100 - acct.spent_week_pct))
             : null);
         if (acctActualLeft === null) continue;
-        const acctRemDays =
-          acct.day_number !== null
-            ? Math.max(
-                0,
-                Math.min(
-                  RATION_WEEK_DAYS,
-                  acct.working_hours_left !== null
-                    ? RATION_WEEK_DAYS -
-                        acct.day_number +
-                        acct.working_hours_left / WORKING_DAY_HOURS
-                    : RATION_WEEK_DAYS - acct.day_number + 1,
-                ),
-              )
-            : acct.day_index !== null
-              ? Math.max(0, Math.min(RATION_WEEK_DAYS, RATION_WEEK_DAYS - acct.day_index))
-              : null;
-        if (acctRemDays === null) continue;
+        const acctWindow = resolveWalletWindowDays({
+          walletName: wallet.name,
+          accountName,
+          rationModel: acct.ration_model,
+          totalDays: num(rawDecision?.total_days),
+          remainingDays: num(rawDecision?.remaining_days),
+          dayNumber: acct.day_number,
+          dayIndex: acct.day_index,
+        });
+        if (!acctWindow) continue;
         if (tightestActualLeft === null || acctActualLeft < tightestActualLeft) {
           tightestActualLeft = acctActualLeft;
-          matchingRemainingDays = acctRemDays;
+          matchingWindow = acctWindow;
         }
       }
-      if (tightestActualLeft !== null && matchingRemainingDays !== null) {
+      if (tightestActualLeft !== null && matchingWindow !== null) {
         const res = computeWalletPaceGear({
           actualLeftPct: tightestActualLeft,
-          remainingDays: matchingRemainingDays,
-          totalDays: RATION_WEEK_DAYS,
+          remainingDays: matchingWindow.remainingDays,
+          totalDays: matchingWindow.totalDays,
           exemptDailyQuota: exemptWalletIds.has(wallet.wallet_id),
         });
         wallet.expected_left_pct = res.expected_left_pct;

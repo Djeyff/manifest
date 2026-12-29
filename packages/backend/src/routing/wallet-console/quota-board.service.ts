@@ -1,6 +1,10 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ZaiQuotaService } from '../zai-quota/zai-quota.service';
-import { computeWalletPaceGear, RATION_WEEK_DAYS, WalletPaceGear } from './budget-daily.service';
+import {
+  computeWalletPaceGear,
+  resolveWalletWindowDays,
+  WalletPaceGear,
+} from './budget-daily.service';
 import { readRationState, RationState } from './ration-state';
 import { WalletConsoleService, WalletSettingsView } from './wallet-console.service';
 import { WalletOverridesService } from './wallet-overrides.service';
@@ -96,11 +100,17 @@ export class QuotaBoardService {
     const listed = await this.console.listWallets(tenantId, userId);
     const exemptWalletIds = new Set<string>();
     if (this.overrides) {
-      const ovr = await this.overrides.listOverrides(tenantId, userId);
-      for (const item of ovr.active) {
-        if (item.switch_key === 'exempt_daily_quota' && item.enabled) {
-          exemptWalletIds.add(item.wallet_id);
+      try {
+        const ovr = await this.overrides.listOverrides(tenantId, userId);
+        for (const item of ovr.active) {
+          if (item.switch_key === 'exempt_daily_quota' && item.enabled) {
+            exemptWalletIds.add(item.wallet_id);
+          }
         }
+      } catch (error) {
+        this.logger.warn(
+          `quota-board: override lookup failed (fail-closed to no exemptions): ${error}`,
+        );
       }
     }
 
@@ -133,30 +143,32 @@ export class QuotaBoardService {
       const fiveH = keys.map((k) => k.five_h_pct_left).filter((v): v is number => v !== null);
       const weekly = keys.map((k) => k.weekly_pct_left).filter((v): v is number => v !== null);
       const minWeeklyLeft = weekly.length > 0 ? Math.min(...weekly) : null;
-      let remainingDays: number | null = null;
-      if (minWeeklyLeft !== null) {
-        const tightestKey = keys.find((k) => k.weekly_pct_left === minWeeklyLeft);
-        const resetMs = tightestKey?.weekly_reset_at
-          ? Date.parse(tightestKey.weekly_reset_at)
-          : NaN;
-        if (Number.isFinite(resetMs)) {
-          remainingDays = Math.max(
-            0,
-            Math.min(RATION_WEEK_DAYS, (resetMs - nowMs) / (24 * 60 * 60 * 1000)),
-          );
-        } else if (tightestKey?.account) {
-          const dayNum = ration.accounts[tightestKey.account]?.decision?.day_number;
-          if (typeof dayNum === 'number' && Number.isFinite(dayNum)) {
-            remainingDays = Math.max(0, Math.min(RATION_WEEK_DAYS, RATION_WEEK_DAYS - dayNum + 1));
-          }
-        }
-      }
+      const tightestKey =
+        minWeeklyLeft !== null ? keys.find((k) => k.weekly_pct_left === minWeeklyLeft) : undefined;
+      const decision = tightestKey?.account
+        ? ration.accounts[tightestKey.account]?.decision
+        : undefined;
+      const windowDays =
+        minWeeklyLeft !== null
+          ? resolveWalletWindowDays({
+              walletName: entry.wallet.name,
+              accountName: tightestKey?.account ?? null,
+              provider: tightestKey?.provider ?? null,
+              rationModel: decision?.ration_model ?? null,
+              totalDays: decision?.total_days ?? null,
+              remainingDays: decision?.remaining_days ?? null,
+              dayNumber: decision?.day_number ?? null,
+              dayIndex: decision?.day_index ?? null,
+              resetAtIso: tightestKey?.weekly_reset_at ?? null,
+              nowMs,
+            })
+          : null;
       const paceGear =
-        minWeeklyLeft !== null && remainingDays !== null
+        minWeeklyLeft !== null && windowDays !== null
           ? computeWalletPaceGear({
               actualLeftPct: minWeeklyLeft,
-              remainingDays,
-              totalDays: RATION_WEEK_DAYS,
+              remainingDays: windowDays.remainingDays,
+              totalDays: windowDays.totalDays,
               exemptDailyQuota: exemptWalletIds.has(entry.wallet.id),
             })
           : null;

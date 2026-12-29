@@ -127,6 +127,29 @@ export function isValidExpiryMode(value: unknown): value is WalletOverrideExpiry
   );
 }
 
+/**
+ * Normalize a decorated DB wallet display name (e.g. `"ALIBABA (Qwen Personal Pro)"`,
+ * `"CODEX (OpenAI Pro 100)"`, `"MM (MiniMax)"`, `"ALIBABA · Monthly"`) into its
+ * canonical lowercase family key (`"alibaba"`, `"openai"`, `"minimax"`, etc.)
+ * with null-safe fallback to `walletId` (stripping any `w-` prefix).
+ */
+export function normalizeOverrideWalletKey(
+  walletName?: string | null,
+  walletId?: string | null,
+): string {
+  const cleaned = (walletName ?? '')
+    .replace(/·.*$/, '')
+    .replace(/\([^)]*\)/g, '')
+    .trim()
+    .toLowerCase();
+  const base = cleaned || (walletId ?? '').trim().replace(/^w-/i, '').toLowerCase();
+  if (!base) return '';
+  if (/^(alibaba|qwen|dashscope)\b/.test(base)) return 'alibaba';
+  if (/^(openai|codex|chatgpt)\b/.test(base)) return 'openai';
+  if (/^(minimax|mm)\b/.test(base)) return 'minimax';
+  return base;
+}
+
 function normalizeIso(value: unknown): string | null {
   if (value === null || value === undefined || value === '') return null;
   if (value instanceof Date) {
@@ -271,7 +294,7 @@ export class WalletOverridesService {
     > = {};
     const groups: WalletOverridesGroup[] = wallets.map((wallet) => {
       const switches = {} as Record<WalletOverrideSwitchKey, WalletOverrideView>;
-      const walletKey = wallet.name.trim().toLowerCase();
+      const walletKey = normalizeOverrideWalletKey(wallet.name, wallet.id);
       for (const switchKey of WALLET_OVERRIDE_SWITCHES) {
         const mapKey = `${wallet.id}:${switchKey}`;
         const view = toView(
