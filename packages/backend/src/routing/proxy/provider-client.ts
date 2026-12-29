@@ -13,7 +13,7 @@ import { validatePublicUrl } from '../../common/utils/url-validation';
 import { isSelfHosted } from '../../common/utils/detect-self-hosted';
 import { resolveSubscriptionEndpointKey } from './provider-hooks';
 import { isAnthropicHost, mergeAnthropicBeta } from './anthropic-beta';
-import { injectOpenAiMessageCacheControl, injectOpenRouterCacheControl } from './cache-injection';
+import { applyQwenCacheControlFallback, injectOpenRouterCacheControl } from './cache-injection';
 import { shouldStripCacheMarkers, stripCacheControlMarkers } from './cache-marker-policy';
 import {
   applyAnthropicAutomaticCacheControl,
@@ -1049,7 +1049,7 @@ export class ProviderClient {
       applyHashedPromptCacheKey(requestBody, ctx.providerCacheKey);
     }
     if (endpointKey === 'qwen' || endpointKey === 'qwen-subscription') {
-      injectOpenAiMessageCacheControl(requestBody);
+      applyQwenCacheControlFallback(requestBody);
     }
     if (endpointKey === 'openrouter') {
       const cacheMode = openRouterCacheMode(ctx.model);
