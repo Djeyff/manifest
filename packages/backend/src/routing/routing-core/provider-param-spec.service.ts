@@ -241,8 +241,27 @@ export class ProviderParamSpecService implements OnModuleInit {
     for (const candidate of candidates) {
       const entry = findProviderlessModelEntry(specs, lookupProvider, candidate);
       if (!entry || entry.params.length === 0) continue;
+      const widenOpenAiSubscriptionEffort =
+        provider === 'openai' &&
+        authType === 'subscription' &&
+        entry.authType === 'api_key' &&
+        /^gpt-(?:6|5\.6)/i.test(metadata.model);
       return entry.params
-        .map((param) => ({ provider, authType, model, ...param }))
+        .map((param) => {
+          const widenedValues =
+            widenOpenAiSubscriptionEffort &&
+            param.path === 'reasoning_effort' &&
+            Array.isArray(param.values)
+              ? Array.from(new Set([...param.values, 'xhigh', 'max']))
+              : param.values;
+          return {
+            provider,
+            authType,
+            model,
+            ...param,
+            ...(widenedValues !== undefined ? { values: widenedValues } : {}),
+          };
+        })
         .sort(compareProviderParamSpecs);
     }
     return [];

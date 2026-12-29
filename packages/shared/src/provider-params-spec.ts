@@ -147,23 +147,37 @@ export function getProviderParamSpecs(
   // ship only the api_key variant (e.g. z-ai glm-5.3), which silently disabled
   // tier reasoning-effort injection for subscription keys. Fall back to the
   // same provider+model under api_key and stamp the requested identity.
-  if (!entry && id.authType !== 'api_key') {
+  let usedApiKeyFallback = false;
+  if (!entry && id.authType === 'subscription') {
     entry = catalog.find(
       (spec) =>
         normalizeProviderParamProviderId(spec.provider) === provider &&
         spec.authType === 'api_key' &&
         spec.model === id.model,
     );
+    usedApiKeyFallback = Boolean(entry);
   }
   if (!entry) return [];
+  const widenOpenAiSubscriptionEffort =
+    usedApiKeyFallback &&
+    provider === 'openai' &&
+    id.authType === 'subscription' &&
+    /^gpt-(?:6|5\.6)/i.test(id.model);
   return entry.params
     .map((param) => {
-      const provider = normalizeProviderParamProviderId(entry.provider);
+      const normalizedProvider = normalizeProviderParamProviderId(entry.provider);
+      const widenedValues =
+        widenOpenAiSubscriptionEffort &&
+        param.path === 'reasoning_effort' &&
+        Array.isArray(param.values)
+          ? Array.from(new Set([...param.values, 'xhigh', 'max']))
+          : param.values;
       return {
-        provider,
+        provider: normalizedProvider,
         authType: entry.authType,
         model: entry.model,
         ...param,
+        ...(widenedValues !== undefined ? { values: widenedValues } : {}),
       };
     })
     .sort(compareProviderParamSpecs);

@@ -200,6 +200,17 @@ describe('ProviderParamSpecService', () => {
     await expect(service.getSpecs('moonshot', 'api_key', 'missing-model')).resolves.toEqual([]);
     await expect(service.getCapabilities('openai', 'api_key', 'missing-model')).resolves.toBeNull();
   });
+
+  it('widens fallback api_key reasoning_effort enum to include xhigh and max for OpenAI Codex subscription models like gpt-6-luna (P1-A)', async () => {
+    const service = new ProviderParamSpecService();
+
+    const lunaSubSpecs = await service.getSpecs('openai', 'subscription', 'gpt-6-luna');
+    const effortSpec = lunaSubSpecs.find(
+      (s) => s.path === 'reasoning_effort' || s.path === 'reasoning.effort',
+    );
+    expect(effortSpec).toBeDefined();
+    expect(effortSpec?.values).toEqual(expect.arrayContaining(['low', 'medium', 'high', 'xhigh', 'max']));
+  });
 });
 
 describe('ProviderParamSpecService API refresh', () => {

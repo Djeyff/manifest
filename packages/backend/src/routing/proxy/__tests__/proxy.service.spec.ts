@@ -3588,6 +3588,36 @@ describe('ProxyService — orchestration', () => {
           hopReasoningEffort: 'low',
         }),
       );
+
+      // 3) OpenAI outer-aux tier locked strictly to gpt-6-luna cannot be bypassed by gpt-6.3-astra-xhigh (P2-A).
+      resolveService.resolveHeaderTier.mockResolvedValueOnce({
+        tier: 'simple',
+        header_tier_id: 'ht-aux',
+        header_tier_name: 'outer-aux',
+        route: {
+          provider: 'openai',
+          authType: 'subscription',
+          model: 'gpt-6-luna',
+          keyLabel: 'Default',
+        },
+        fallback_routes: null,
+        confidence: 1,
+        score: 0,
+        reason: 'header_tier',
+      } as never);
+      await svc.proxyRequest(
+        baseOpts({
+          apiMode: 'responses',
+          headers: { 'x-manifest-tier': 'outer-aux' },
+          body: { model: 'gpt-6.3-astra-xhigh', input: 'hello' } as never,
+        }),
+      );
+      expect(fallbackService.tryForwardToProvider).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          provider: 'openai',
+          model: 'gpt-6-luna',
+        }),
+      );
     });
   });
 });

@@ -1168,11 +1168,21 @@ export class ProxyService {
       const headerTier = headers
         ? await this.resolveService.resolveHeaderTier(agentId, tenantId, headers)
         : null;
-      // Non-OpenAI header-tier overrides (e.g. `outer-*-volume` / `outer-aux`
-      // pinned to MiniMax/Alibaba) are operator tier locks and must not be
-      // bypassed by a client-supplied Codex reasoning alias.
-      if (headerTier?.route && headerTier.route.provider !== 'openai') {
-        return headerTier;
+      // Operator header-tier locks (`outer-*-volume` pinned to Qwen/MiniMax, or
+      // `outer-aux` pinned strictly to `gpt-6-luna` without `gpt-6.3-astra` in
+      // primary/fallbacks) must not be bypassed by an out-of-tier reasoning alias.
+      if (headerTier?.route) {
+        const tierAllowedModels = new Set(
+          [headerTier.route, ...(headerTier.fallback_routes ?? [])]
+            .filter((r) => r.provider === 'openai' && r.authType === 'subscription')
+            .map((r) => normalizeProviderModel(r.provider, r.model).toLowerCase()),
+        );
+        if (
+          headerTier.route.provider !== 'openai' ||
+          !tierAllowedModels.has(reasoningAlias.canonicalModel.toLowerCase())
+        ) {
+          return headerTier;
+        }
       }
       const models = await this.modelDiscovery.getModelsForAgent(tenantId, agentId);
       const subscriptionModelId = `openai/${reasoningAlias.canonicalModel}${SUBSCRIPTION_MODEL_SUFFIX}`;
