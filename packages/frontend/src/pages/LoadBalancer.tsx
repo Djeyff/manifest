@@ -5,6 +5,7 @@ import {
   getLoadBalancer,
   getWalletConsoleAccess,
   type LoadBalancerCard,
+  type WalletPaceGear,
 } from '../services/api/wallet-console';
 import {
   AskCrew,
@@ -23,6 +24,12 @@ import {
  */
 
 const REFRESH_MS = 15_000;
+
+function paceGearBadge(gear: WalletPaceGear): { label: string; tone: 'ok' | 'info' | 'warn' } {
+  if (gear === 'cruise') return { label: 'Cruise', tone: 'ok' };
+  if (gear === 'conserve') return { label: 'Conserve', tone: 'warn' };
+  return { label: 'Normal', tone: 'info' };
+}
 
 /** A server-published percentage, or an explicit "not published" marker. */
 function pct(value: number | null | undefined): string {
@@ -328,7 +335,26 @@ export default function LoadBalancer() {
                           </div>
                           <div class="wc-lb-card__lanes">{card.state.label}</div>
                         </div>
-                        <Pill tone={tone(card)}>{card.state.label}</Pill>
+                        <div style="display:flex;gap:6px;align-items:center">
+                          <Show when={card.pace_gear}>
+                            {(gear) => {
+                              const badge = () => paceGearBadge(gear());
+                              return (
+                                <span
+                                  title={
+                                    typeof card.expected_left_pct === 'number' &&
+                                    typeof card.margin_pct === 'number'
+                                      ? `Expected ${card.expected_left_pct.toFixed(1)}% left · margin ${card.margin_pct >= 0 ? '+' : ''}${card.margin_pct.toFixed(1)}%`
+                                      : undefined
+                                  }
+                                >
+                                  <Pill tone={badge().tone}>{badge().label}</Pill>
+                                </span>
+                              );
+                            }}
+                          </Show>
+                          <Pill tone={tone(card)}>{card.state.label}</Pill>
+                        </div>
                       </div>
 
                       <div class="wc-lane-tags">
@@ -373,9 +399,7 @@ export default function LoadBalancer() {
                         <div>
                           <div class="wc-lb-stat__label">Provider state</div>
                           <div class="wc-lb-stat__value">
-                            <Pill tone={card.provider_state.tone}>
-                              {card.provider_state.label}
-                            </Pill>
+                            <Pill tone={card.provider_state.tone}>{card.provider_state.label}</Pill>
                           </div>
                           <div class="wc-lb-stat__reset">{card.provider_state.detail}</div>
                         </div>
@@ -456,8 +480,8 @@ export default function LoadBalancer() {
                     </Show>
                     <p class="wc-note">
                       The <b>burn-meter gauge</b> on Daily progress reads these in-flight numbers
-                      against quota headroom and proposes the lane count to hold. It is advisory — it
-                      never moves a lane by itself.
+                      against quota headroom and proposes the lane count to hold. It is advisory —
+                      it never moves a lane by itself.
                     </p>
                   </section>
                 </div>

@@ -1,7 +1,13 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ZaiQuotaService } from '../zai-quota/zai-quota.service';
+import {
+  computeWalletPaceGear,
+  resolveWalletWindowDays,
+  WalletPaceGear,
+} from './budget-daily.service';
 import { readRationState, RationState } from './ration-state';
 import { WalletConsoleService, WalletSettingsView } from './wallet-console.service';
+import { WalletOverridesService } from './wallet-overrides.service';
 
 /**
  * Quota board (RET-720 scope b).
@@ -42,6 +48,10 @@ export interface QuotaBoardWallet {
   /** Lowest 5h/weekly headroom across the wallet's keys (null when unknown). */
   min_five_h_pct_left: number | null;
   min_weekly_pct_left: number | null;
+  /** Independent per-wallet pace gear fields (RET-1448). */
+  expected_left_pct: number | null;
+  margin_pct: number | null;
+  pace_gear: WalletPaceGear | null;
   halted: boolean;
 }
 
@@ -69,6 +79,7 @@ export class QuotaBoardService {
   constructor(
     private readonly quota: ZaiQuotaService,
     private readonly console: WalletConsoleService,
+    @Optional() private readonly overrides?: WalletOverridesService,
   ) {}
 
   async board(tenantId: string, userId: string | null): Promise<QuotaBoard> {
@@ -87,6 +98,22 @@ export class QuotaBoardService {
     const nowMs = Date.now();
 
     const listed = await this.console.listWallets(tenantId, userId);
+    const exemptWalletIds = new Set<string>();
+    if (this.overrides) {
+      try {
+        const ovr = await this.overrides.listOverrides(tenantId, userId);
+        for (const item of ovr.active) {
+          if (item.switch_key === 'exempt_daily_quota' && item.enabled) {
+            exemptWalletIds.add(item.wallet_id);
+          }
+        }
+      } catch (error) {
+        this.logger.warn(
+          `quota-board: override lookup failed (fail-closed to no exemptions): ${error}`,
+        );
+      }
+    }
+
     const wallets: QuotaBoardWallet[] = [];
     for (const entry of listed) {
       const settings: WalletSettingsView = entry.settings;
@@ -115,6 +142,36 @@ export class QuotaBoardService {
       });
       const fiveH = keys.map((k) => k.five_h_pct_left).filter((v): v is number => v !== null);
       const weekly = keys.map((k) => k.weekly_pct_left).filter((v): v is number => v !== null);
+      const minWeeklyLeft = weekly.length > 0 ? Math.min(...weekly) : null;
+      const tightestKey =
+        minWeeklyLeft !== null ? keys.find((k) => k.weekly_pct_left === minWeeklyLeft) : undefined;
+      const decision = tightestKey?.account
+        ? ration.accounts[tightestKey.account]?.decision
+        : undefined;
+      const windowDays =
+        minWeeklyLeft !== null
+          ? resolveWalletWindowDays({
+              walletName: entry.wallet.name,
+              accountName: tightestKey?.account ?? null,
+              provider: tightestKey?.provider ?? null,
+              rationModel: decision?.ration_model ?? null,
+              totalDays: decision?.total_days ?? null,
+              remainingDays: decision?.remaining_days ?? null,
+              dayNumber: decision?.day_number ?? null,
+              dayIndex: decision?.day_index ?? null,
+              resetAtIso: tightestKey?.weekly_reset_at ?? null,
+              nowMs,
+            })
+          : null;
+      const paceGear =
+        minWeeklyLeft !== null && windowDays !== null
+          ? computeWalletPaceGear({
+              actualLeftPct: minWeeklyLeft,
+              remainingDays: windowDays.remainingDays,
+              totalDays: windowDays.totalDays,
+              exemptDailyQuota: exemptWalletIds.has(entry.wallet.id),
+            })
+          : null;
       wallets.push({
         wallet_id: entry.wallet.id,
         name: entry.wallet.name,
@@ -124,8 +181,11 @@ export class QuotaBoardService {
         drain_day_enabled: settings.drain_day_enabled,
         keys,
         min_five_h_pct_left: fiveH.length > 0 ? Math.min(...fiveH) : null,
-        min_weekly_pct_left: weekly.length > 0 ? Math.min(...weekly) : null,
-        halted: settings.parked || keys.every((k) => k.halted) && keys.length > 0,
+        min_weekly_pct_left: minWeeklyLeft,
+        expected_left_pct: paceGear?.expected_left_pct ?? null,
+        margin_pct: paceGear?.margin_pct ?? null,
+        pace_gear: paceGear?.pace_gear ?? null,
+        halted: settings.parked || (keys.every((k) => k.halted) && keys.length > 0),
       });
     }
 

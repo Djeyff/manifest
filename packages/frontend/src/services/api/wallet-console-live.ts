@@ -10,6 +10,7 @@ import type {
   WalletBehaviour,
   WalletFormulaStrip,
   WalletLine,
+  WalletPaceGear,
   WalletPriorityRow,
   WalletSettingsResponse,
   WindowHeadroom,
@@ -51,7 +52,12 @@ export interface RawWalletSettings {
   reserve_pct?: number | null;
   rollover_enabled?: boolean;
   cross_class_pause?: boolean;
-  key_bindings?: Array<{ room: string; tenant_provider_id: string; label?: string; provider?: string }>;
+  key_bindings?: Array<{
+    room: string;
+    tenant_provider_id: string;
+    label?: string;
+    provider?: string;
+  }>;
   updated_at: string;
   updated_by_user_id: string | null;
 }
@@ -103,6 +109,9 @@ export interface RawQuotaBoardWallet {
   halted: boolean;
   min_five_h_pct_left: number | null;
   min_weekly_pct_left: number | null;
+  expected_left_pct?: number | null;
+  margin_pct?: number | null;
+  pace_gear?: WalletPaceGear | null;
   keys: RawQuotaBoardKey[];
 }
 
@@ -146,13 +155,21 @@ export interface RawDailyAccount {
   final_hour: boolean;
   reasons: string[];
   halted_by_console: boolean;
-  anchor: { epoch: number | null; source: string | null; stale: boolean; note: string | null } | null;
+  anchor: {
+    epoch: number | null;
+    source: string | null;
+    stale: boolean;
+    note: string | null;
+  } | null;
   day_epoch: number | null;
   day_start_utc: string | null;
   day_elapsed_hours: number | null;
   pace_pct_per_h: number | null;
   projected_end_pct: number | null;
   working_hours_left: number | null;
+  expected_left_pct?: number | null;
+  margin_pct?: number | null;
+  pace_gear?: WalletPaceGear | null;
 }
 
 /** The allowance engine the governor publishes (rollover + day anchors). */
@@ -182,6 +199,9 @@ export interface RawDailyWallet {
   parked: boolean;
   drain_day_enabled: boolean;
   daily_lines: { base_pct?: number; rollover_pool_pct?: number; floor_pct?: number } | null;
+  expected_left_pct?: number | null;
+  margin_pct?: number | null;
+  pace_gear?: WalletPaceGear | null;
 }
 
 export interface RawDailyBudget {
@@ -504,6 +524,9 @@ export function mapLoadBalancerResponse(data: LiveConsoleData): LoadBalancerResp
       priority: wallet.priority,
       priority_hint: wallet.parked ? 'Parked' : `Priority ${wallet.priority}`,
       provider_state: providerState,
+      expected_left_pct: wallet.expected_left_pct ?? null,
+      margin_pct: wallet.margin_pct ?? null,
+      pace_gear: wallet.pace_gear ?? null,
     };
   });
 
@@ -514,9 +537,7 @@ export function mapLoadBalancerResponse(data: LiveConsoleData): LoadBalancerResp
     cards,
     provider_state: data.board.wallets.map((wallet) => ({
       provider: wallet.keys[0]?.provider ?? '—',
-      value: wallet.keys
-        .map((k) => `${k.label}: ${k.stale ? 'stale' : 'live'}`)
-        .join(', '),
+      value: wallet.keys.map((k) => `${k.label}: ${k.stale ? 'stale' : 'live'}`).join(', '),
     })),
     lane_targets: null,
     engine: mapEngine(data),
@@ -593,6 +614,9 @@ export function mapDayLines(data: LiveConsoleData): DayLineView[] {
         anchor_stale: account?.anchor?.stale ?? false,
         five_h: fiveH,
         weekly,
+        expected_left_pct: wallet.expected_left_pct ?? account?.expected_left_pct ?? null,
+        margin_pct: wallet.margin_pct ?? account?.margin_pct ?? null,
+        pace_gear: wallet.pace_gear ?? account?.pace_gear ?? null,
       });
     }
   }
@@ -699,6 +723,9 @@ export function mapProgressResponse(data: LiveConsoleData): ProgressResponse {
         day_start_utc: null,
         anchor_note: null,
         anchor_stale: false,
+        expected_left_pct: wallet.expected_left_pct ?? boardWallet?.expected_left_pct ?? null,
+        margin_pct: wallet.margin_pct ?? boardWallet?.margin_pct ?? null,
+        pace_gear: wallet.pace_gear ?? boardWallet?.pace_gear ?? null,
       });
       continue;
     }
@@ -761,6 +788,13 @@ export function mapProgressResponse(data: LiveConsoleData): ProgressResponse {
         day_start_utc: account?.day_start_utc ?? null,
         anchor_note: account?.anchor?.note ?? null,
         anchor_stale: account?.anchor?.stale ?? false,
+        expected_left_pct:
+          wallet.expected_left_pct ??
+          account?.expected_left_pct ??
+          boardWallet?.expected_left_pct ??
+          null,
+        margin_pct: wallet.margin_pct ?? account?.margin_pct ?? boardWallet?.margin_pct ?? null,
+        pace_gear: wallet.pace_gear ?? account?.pace_gear ?? boardWallet?.pace_gear ?? null,
       });
     }
   }
@@ -770,9 +804,9 @@ export function mapProgressResponse(data: LiveConsoleData): ProgressResponse {
   return {
     available: data.daily.available && data.daily.accounts.length > 0,
     unavailable_reason: data.daily.available
-      ? (data.daily.accounts.length > 0
-          ? null
-          : 'The governor published no accounts, so there are no lines to show.')
+      ? data.daily.accounts.length > 0
+        ? null
+        : 'The governor published no accounts, so there are no lines to show.'
       : data.daily.unavailable_reason,
     blocks,
     burn: {
@@ -848,5 +882,7 @@ export async function putWalletLine(update: WalletLineUpdate): Promise<RawUpdate
 }
 
 export function rulingIdOf(body: RawUpdateResponse): string | null {
-  return body.ruling?.id ?? body.ruling?.ruling_id ?? body.ruling?.decision_id ?? body.audit_id ?? null;
+  return (
+    body.ruling?.id ?? body.ruling?.ruling_id ?? body.ruling?.decision_id ?? body.audit_id ?? null
+  );
 }

@@ -57,6 +57,12 @@ export interface WalletOverridesGroup {
 export interface WalletOverridesListResult {
   wallets: WalletOverridesGroup[];
   active: WalletOverrideView[];
+  /**
+   * Active overrides indexed by lowercased wallet name → switch key (RET-1448).
+   * Example: `overrides.active_overrides.alibaba?.bypass_peak_hours`.
+   * Only non-expired, enabled switches appear here (fail-closed).
+   */
+  active_overrides: Record<string, Partial<Record<WalletOverrideSwitchKey, WalletOverrideView>>>;
   active_count: number;
   published_at: string;
 }
@@ -111,16 +117,37 @@ export function computeNextCurfewIso(now: Date = new Date()): string {
 
 export function isValidSwitchKey(value: unknown): value is WalletOverrideSwitchKey {
   return (
-    typeof value === 'string' &&
-    (WALLET_OVERRIDE_SWITCHES as readonly string[]).includes(value)
+    typeof value === 'string' && (WALLET_OVERRIDE_SWITCHES as readonly string[]).includes(value)
   );
 }
 
 export function isValidExpiryMode(value: unknown): value is WalletOverrideExpiryMode {
   return (
-    typeof value === 'string' &&
-    (WALLET_OVERRIDE_EXPIRY_MODES as readonly string[]).includes(value)
+    typeof value === 'string' && (WALLET_OVERRIDE_EXPIRY_MODES as readonly string[]).includes(value)
   );
+}
+
+/**
+ * Normalize a decorated DB wallet display name (e.g. `"ALIBABA (Qwen Personal Pro)"`,
+ * `"CODEX (OpenAI Pro 100)"`, `"MM (MiniMax)"`, `"ALIBABA · Monthly"`) into its
+ * canonical lowercase family key (`"alibaba"`, `"openai"`, `"minimax"`, etc.)
+ * with null-safe fallback to `walletId` (stripping any `w-` prefix).
+ */
+export function normalizeOverrideWalletKey(
+  walletName?: string | null,
+  walletId?: string | null,
+): string {
+  const cleaned = (walletName ?? '')
+    .replace(/·.*$/, '')
+    .replace(/\([^)]*\)/g, '')
+    .trim()
+    .toLowerCase();
+  const base = cleaned || (walletId ?? '').trim().replace(/^w-/i, '').toLowerCase();
+  if (!base) return '';
+  if (/^(alibaba|qwen|dashscope)\b/.test(base)) return 'alibaba';
+  if (/^(openai|codex|chatgpt)\b/.test(base)) return 'openai';
+  if (/^(minimax|mm)\b/.test(base)) return 'minimax';
+  return base;
 }
 
 function normalizeIso(value: unknown): string | null {
@@ -261,8 +288,13 @@ export class WalletOverridesService {
     }
 
     const active: WalletOverrideView[] = [];
+    const activeOverrides: Record<
+      string,
+      Partial<Record<WalletOverrideSwitchKey, WalletOverrideView>>
+    > = {};
     const groups: WalletOverridesGroup[] = wallets.map((wallet) => {
       const switches = {} as Record<WalletOverrideSwitchKey, WalletOverrideView>;
+      const walletKey = normalizeOverrideWalletKey(wallet.name, wallet.id);
       for (const switchKey of WALLET_OVERRIDE_SWITCHES) {
         const mapKey = `${wallet.id}:${switchKey}`;
         const view = toView(
@@ -274,7 +306,13 @@ export class WalletOverridesService {
           latestSetAudit.get(mapKey) ?? null,
         );
         switches[switchKey] = view;
-        if (view.enabled) active.push(view);
+        if (view.enabled) {
+          active.push(view);
+          if (walletKey) {
+            activeOverrides[walletKey] ??= {};
+            activeOverrides[walletKey][switchKey] = view;
+          }
+        }
       }
       return {
         wallet_id: wallet.id,
@@ -286,6 +324,7 @@ export class WalletOverridesService {
     return {
       wallets: groups,
       active,
+      active_overrides: activeOverrides,
       active_count: active.length,
       published_at: now.toISOString(),
     };
@@ -323,9 +362,7 @@ export class WalletOverridesService {
       }
       reason = input.reason.trim();
       if (reason.length > OVERRIDE_REASON_MAX) {
-        throw new BadRequestException(
-          `reason must be at most ${OVERRIDE_REASON_MAX} characters.`,
-        );
+        throw new BadRequestException(`reason must be at most ${OVERRIDE_REASON_MAX} characters.`);
       }
     }
 
@@ -369,7 +406,11 @@ export class WalletOverridesService {
         expiresAt = new Date(parsedMs).toISOString();
       } else {
         // manual
-        if (input.expires_at !== undefined && input.expires_at !== null && input.expires_at !== '') {
+        if (
+          input.expires_at !== undefined &&
+          input.expires_at !== null &&
+          input.expires_at !== ''
+        ) {
           throw new BadRequestException(
             'expires_at must be null when expiry_mode is manual (use until_timestamp for custom expiry).',
           );
@@ -384,9 +425,7 @@ export class WalletOverridesService {
     const prevRaw = snapshotOf(existing);
     // Treat an already-expired stored row as effectively OFF for before-snapshot & diffing.
     const prevExpired =
-      prevRaw.enabled &&
-      prevRaw.expires_at !== null &&
-      Date.parse(prevRaw.expires_at) <= nowMs;
+      prevRaw.enabled && prevRaw.expires_at !== null && Date.parse(prevRaw.expires_at) <= nowMs;
     const previous: WalletOverrideSnapshot = prevExpired
       ? { enabled: false, expiry_mode: 'manual', expires_at: null, reason: '' }
       : prevRaw;
@@ -524,9 +563,7 @@ export class WalletOverridesService {
       expiry_mode: Boolean(beforeObj.enabled) ? restoredMode : 'manual',
       expires_at: Boolean(beforeObj.enabled) ? normalizeIso(beforeObj.expires_at) : null,
       reason:
-        Boolean(beforeObj.enabled) && typeof beforeObj.reason === 'string'
-          ? beforeObj.reason
-          : '',
+        Boolean(beforeObj.enabled) && typeof beforeObj.reason === 'string' ? beforeObj.reason : '',
     };
 
     const currentBeforeUndo = snapshotOf(existing);

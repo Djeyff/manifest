@@ -86,14 +86,20 @@ describe('wallet settings client paths', () => {
       enabled: true,
       expiry_mode: 'next_curfew',
     });
+    await setWalletOverride('w-alibaba', 'bypass_peak_hours', {
+      enabled: true,
+      expiry_mode: 'manual',
+    });
     await undoWalletOverride('audit-ovr-1');
     expect(calls).toEqual([
       '/api/v1/wallet-console/overrides',
       '/api/v1/wallets/w-main/overrides/exempt_curfew',
+      '/api/v1/wallets/w-alibaba/overrides/bypass_peak_hours',
       '/api/v1/wallet-console/overrides/undo/audit-ovr-1',
     ]);
     expect(overrideSwitchLabel('exempt_curfew')).toBe('Exempt from curfew');
     expect(overrideSwitchLabel('exempt_daily_quota')).toBe('Exempt from daily quota');
+    expect(overrideSwitchLabel('bypass_peak_hours')).toBe('Bypass Peak Hours');
     expect(overrideSwitchLabel('ignore_5h_pace')).toBe('Ignore 5-hour pace');
     expect(formatOverrideExpiry('manual', null)).toBe('until turned off');
     expect(formatOverrideExpiry('next_curfew', '2026-12-11T04:30:00.000Z')).toContain(
