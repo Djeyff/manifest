@@ -15,16 +15,16 @@ describe('AddBypassPeakHoursOverrideSwitch1803800000000', () => {
     expect(joined).toContain('DROP CONSTRAINT IF EXISTS "CHK_wallet_overrides_switch_key"');
     expect(joined).toContain('DROP CONSTRAINT IF EXISTS "CHK_wallet_override_audit_switch_key"');
     expect(joined).toContain(
-      `CHECK ("switch_key" IN ('exempt_curfew', 'exempt_daily_quota', 'ignore_5h_pace', 'bypass_peak_hours'))`,
+      `CHECK ("switch_key" IN ('exempt_curfew', 'exempt_daily_quota', 'ignore_5h_pace', 'release_reserve', 'priority_fast_mode', 'bypass_peak_hours'))`,
     );
   });
 
-  it('reverts switch_key check constraints back to the 3 original switches with NOT VALID', async () => {
+  it('reverts switch_key check constraints back to the 5 pre-existing switches with NOT VALID', async () => {
     const sql = await run('down');
     expect(sql).toHaveLength(1);
     const joined = sql.join('\n');
     expect(joined).toContain(
-      `CHECK ("switch_key" IN ('exempt_curfew', 'exempt_daily_quota', 'ignore_5h_pace')) NOT VALID`,
+      `CHECK ("switch_key" IN ('exempt_curfew', 'exempt_daily_quota', 'ignore_5h_pace', 'release_reserve', 'priority_fast_mode')) NOT VALID`,
     );
     expect(joined).not.toContain('bypass_peak_hours');
   });
