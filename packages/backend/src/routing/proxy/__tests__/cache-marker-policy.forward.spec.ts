@@ -94,8 +94,11 @@ describe('cache-marker policy on the OpenAI-compatible leg', () => {
     expect(sent.messages[0].content).toEqual(body.messages[0].content);
     expect(sent.messages[3].content).toEqual(body.messages[3].content);
     expect(sent.tools).toEqual(body.tools);
-    // Plus the gateway's own marker on the last user message.
-    expect(countCacheControlMarkers(sent)).toBe(4);
+    // RET-1445: the gateway adds no marker of its own once the client supplied
+    // any, so the wire body carries exactly the client's three breakpoints and
+    // the last user message is untouched.
+    expect(sent.messages[1]).toEqual({ role: 'user', content: 'hello' });
+    expect(countCacheControlMarkers(sent)).toBe(3);
   });
 
   it('keeps client cache_control markers on OpenRouter (it honours the shape)', async () => {
