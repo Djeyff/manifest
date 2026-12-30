@@ -17,6 +17,9 @@ describe('AddBypassPeakHoursOverrideSwitch1803800000000', () => {
     expect(joined).toContain(
       `CHECK ("switch_key" IN ('exempt_curfew', 'exempt_daily_quota', 'ignore_5h_pace', 'release_reserve', 'priority_fast_mode', 'bypass_peak_hours'))`,
     );
+    expect(joined).toContain(
+      `CHECK ("expiry_mode" IN ('manual', 'next_curfew', 'until_timestamp', 'until_daily_reset', 'until_weekly_reset'))`,
+    );
   });
 
   it('reverts switch_key check constraints back to the 5 pre-existing switches with NOT VALID', async () => {

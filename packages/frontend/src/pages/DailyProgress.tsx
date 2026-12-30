@@ -784,8 +784,10 @@ export default function DailyProgress() {
                   const exemptDailyOn = () => Boolean(exemptSwitch()?.enabled);
                   const bypassPeakSwitch = () =>
                     overrideGroup()?.switches?.bypass_peak_hours ?? null;
-                  const bypassPeakOn = () =>
-                    Boolean(bypassPeakSwitch()?.enabled) || Boolean(card.bypass_peak_hours);
+                  const bypassPeakOn = () => {
+                    const sw = bypassPeakSwitch();
+                    return sw ? Boolean(sw.enabled) : Boolean(card.bypass_peak_hours);
+                  };
                   const fastSwitch = () => overrideGroup()?.switches?.priority_fast_mode ?? null;
                   const fastModeOn = () => Boolean(fastSwitch()?.enabled);
                   const fastBannerLabel = () => {

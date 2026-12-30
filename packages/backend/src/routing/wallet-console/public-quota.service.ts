@@ -1230,15 +1230,21 @@ export class PublicQuotaService {
       typeof govDaily?.total_days === 'number' && govDaily.total_days > 0
         ? govDaily.total_days
         : WEEKLY_DAYS;
+    const openaiDerivedRemDays =
+      Number.isFinite(resetMs) && resetMs > nowMs
+        ? futureDays
+        : typeof govDaily?.day_number === 'number'
+          ? Math.max(0, openaiTotalDays - govDaily.day_number)
+          : futureDays;
     const openaiRemainingDays =
       typeof govDaily?.remaining_days === 'number' && Number.isFinite(govDaily.remaining_days)
         ? govDaily.remaining_days
-        : futureDays;
+        : openaiDerivedRemDays;
     const openaiPace = computeWalletPaceGear({
       actualLeftPct: weeklyLeft,
       remainingDays: openaiRemainingDays,
       totalDays: openaiTotalDays,
-      exemptDailyQuota: uiExemptDaily,
+      exemptDailyQuota: !stale && uiExemptDaily,
     });
 
     return {
@@ -1641,7 +1647,7 @@ export class PublicQuotaService {
       actualLeftPct: leftOverall,
       remainingDays: aliRemainingDays,
       totalDays: aliTotalDays,
-      exemptDailyQuota: uiExemptDaily,
+      exemptDailyQuota: fresh && uiExemptDaily,
     });
 
     return {
