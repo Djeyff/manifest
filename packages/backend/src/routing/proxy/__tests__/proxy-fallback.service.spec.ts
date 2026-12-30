@@ -2996,6 +2996,129 @@ describe('ProxyFallbackService', () => {
         // end-of-chain writer, which owns the full hop metadata.
         expect(hops[1].completeFailure).not.toHaveBeenCalled();
       });
+
+      it('propagates a caller disconnect out of the Autofix retry warm-up', async () => {
+        providerKeyService.getProviderApiKey.mockResolvedValue('sk-ant');
+        autofixService.isRepairable.mockReturnValue(true);
+        const controller = new AbortController();
+        const abortError = new Error('The operation was aborted.');
+        abortError.name = 'AbortError';
+        // The patched retry sends 200 headers, then its stream dies because the
+        // caller went away. A failed read alone cannot tell that from a dead
+        // upstream, so the inbound signal has to reach the warm-up guard.
+        const retryWireBody = jest.fn().mockResolvedValue({
+          response: new Response(
+            new ReadableStream<Uint8Array>({
+              pull() {
+                controller.abort(abortError);
+                throw abortError;
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'text/event-stream' } },
+          ),
+          providerCallStarted: true,
+          isGoogle: false,
+          isAnthropic: false,
+          isChatGpt: false,
+        });
+        providerClient.forward.mockResolvedValue({
+          ...failedForwardWithWire(400, false),
+          retryWireBody,
+        } as never);
+        // Drive the real reforward closure the way Autofix does. Stubbing
+        // maybeHeal to null never enters the warm-up, which is what left this
+        // wiring unpinned by the suite.
+        autofixService.maybeHeal.mockImplementation(
+          async (params: { reforward: (b: Record<string, unknown>) => Promise<unknown> }) => {
+            await params.reforward({ model: 'deepseek-flash', messages: [] });
+            return null;
+          },
+        );
+
+        await expect(
+          service.tryFallbacks(
+            'agent-1',
+            'tenant-1',
+            ['deepseek-flash'],
+            { ...body, stream: true },
+            true,
+            'sess-1',
+            'gpt-4o',
+            controller.signal,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            'chat_completions',
+            undefined,
+            [{ provider: 'opencode-go', authType: 'api_key', model: 'deepseek-flash' }],
+          ),
+        ).rejects.toBe(abortError);
+
+        expect(retryWireBody).toHaveBeenCalledTimes(1);
+        // The caller is gone, so the chain must not spend another route.
+        expect(providerClient.forward).toHaveBeenCalledTimes(1);
+      });
+
+      it('keeps a genuine stream drop on the Autofix retry a failed hop while the caller stays connected', async () => {
+        providerKeyService.getProviderApiKey.mockResolvedValue('sk-ant');
+        autofixService.isRepairable.mockReturnValue(true);
+        const controller = new AbortController();
+        const retryWireBody = jest.fn().mockResolvedValue({
+          response: new Response(
+            new ReadableStream<Uint8Array>({
+              start(streamController) {
+                streamController.error(new Error('socket closed'));
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'text/event-stream' } },
+          ),
+          providerCallStarted: true,
+          isGoogle: false,
+          isAnthropic: false,
+          isChatGpt: false,
+        });
+        providerClient.forward.mockResolvedValue({
+          ...failedForwardWithWire(400, false),
+          retryWireBody,
+        } as never);
+        autofixService.maybeHeal.mockImplementation(
+          async (params: { reforward: (b: Record<string, unknown>) => Promise<unknown> }) => {
+            await params.reforward({ model: 'deepseek-flash', messages: [] });
+            return null;
+          },
+        );
+
+        const result = await service.tryFallbacks(
+          'agent-1',
+          'tenant-1',
+          ['deepseek-flash'],
+          { ...body, stream: true },
+          true,
+          'sess-1',
+          'gpt-4o',
+          controller.signal,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          'chat_completions',
+          undefined,
+          [{ provider: 'opencode-go', authType: 'api_key', model: 'deepseek-flash' }],
+        );
+
+        // The identical failed read, with the caller still connected: the patch
+        // failed, the hop keeps its existing synthetic-502 handling and the chain
+        // still reports rather than rejecting. No Autofix record is attached,
+        // because maybeHeal returned no healed attempt.
+        expect(result.success).toBeNull();
+        expect(result.failures).toHaveLength(1);
+        expect(result.failures[0]).toMatchObject({ status: 400, provider: 'opencode-go' });
+        expect(result.failures[0].errorBody).toContain('response_format');
+        expect(retryWireBody).toHaveBeenCalledTimes(1);
+        expect(controller.signal.aborted).toBe(false);
+      });
+
       it('heals a repairable failed fallback hop and returns the healed retry', async () => {
         providerKeyService.getProviderApiKey.mockResolvedValue('sk-ant');
         const failedForward = failedForwardWithWire(400);
