@@ -157,11 +157,12 @@ export interface WalletReleaseOthersResult {
   skipped: WalletOthersOutcome[];
 }
 
-/** Per-wallet cockpit override switch keys (RET-1069 / RET-1074). */
+/** Per-wallet cockpit override switch keys (RET-1069 / RET-1074 / RET-1448). */
 export const WALLET_OVERRIDE_SWITCHES = [
   'release_reserve',
   'exempt_curfew',
   'exempt_daily_quota',
+  'bypass_peak_hours',
   'ignore_5h_pace',
   'priority_fast_mode',
 ] as const;
@@ -428,6 +429,7 @@ export function overrideSwitchLabel(switchKey: WalletOverrideSwitchKey): string 
   if (switchKey === 'release_reserve') return "Release today's reserve";
   if (switchKey === 'exempt_curfew') return 'Exempt from curfew';
   if (switchKey === 'exempt_daily_quota') return 'Exempt from daily quota';
+  if (switchKey === 'bypass_peak_hours') return 'Bypass peak hours (20:00–10:00 AST)';
   if (switchKey === 'priority_fast_mode') return '⚡ Priority Fast Mode';
   return 'Ignore 5-hour pace';
 }

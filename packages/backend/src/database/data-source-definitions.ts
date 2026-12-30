@@ -68,6 +68,7 @@ import { AddWalletSettings1803400000000 } from './migrations/1803400000000-AddWa
 import { AddWalletConsoleRules1803500000000 } from './migrations/1803500000000-AddWalletConsoleRules';
 import { AddWalletOwnerIntents1803600000000 } from './migrations/1803600000000-AddWalletOwnerIntents';
 import { AddWalletOverrides1803700000000 } from './migrations/1803700000000-AddWalletOverrides';
+import { AddBypassPeakHoursOverrideSwitch1803800000000 } from './migrations/1803800000000-AddBypassPeakHoursOverrideSwitch';
 import { CreateCacheInvalidations1803200000000 } from './migrations/1803200000000-CreateCacheInvalidations';
 import { DetachFormerStripeAccount1803300000000 } from './migrations/1803300000000-DetachFormerStripeAccount';
 import { InitialSchema1771464895790 } from './migrations/1771464895790-InitialSchema';
@@ -379,6 +380,7 @@ export const migrations = [
   AddWalletConsoleRules1803500000000,
   AddWalletOwnerIntents1803600000000,
   AddWalletOverrides1803700000000,
+  AddBypassPeakHoursOverrideSwitch1803800000000,
   CreateCacheInvalidations1803200000000,
   DetachFormerStripeAccount1803300000000,
 ];

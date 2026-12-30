@@ -196,6 +196,27 @@ function reserveBarInfo(
   return null;
 }
 
+function paceGearChipOf(
+  card: PublicQuotaWalletV2,
+): { label: string; tone: ChipTone; title: string } | null {
+  const gear = card.pace_gear;
+  if (!gear) return null;
+  const label =
+    gear === 'cruise' ? 'Pace: Cruise' : gear === 'conserve' ? 'Pace: Conserve' : 'Pace: Normal';
+  const tone: ChipTone = gear === 'cruise' ? 'ok' : gear === 'conserve' ? 'warn' : 'muted';
+  const exp =
+    typeof card.expected_left_pct === 'number' ? `${card.expected_left_pct.toFixed(1)}%` : '—';
+  const margin =
+    typeof card.margin_pct === 'number'
+      ? `${card.margin_pct >= 0 ? '+' : ''}${card.margin_pct.toFixed(1)}%`
+      : '—';
+  return {
+    label,
+    tone,
+    title: `Independent wallet pace · Expected ${exp} left · Margin ${margin}`,
+  };
+}
+
 function stateChipOf(card: PublicQuotaWalletV2): { label: string; tone: ChipTone; grey: boolean } {
   const code = (card.state_code ?? card.state ?? '').toLowerCase();
   if (card.error && card.error !== 'stale_reading') {
@@ -423,6 +444,37 @@ export default function DailyProgress() {
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not update daily cap exemption.');
+    } finally {
+      setBusyWalletId(null);
+    }
+  };
+
+  const toggleBypassPeakHours = async (
+    card: PublicQuotaWalletV2,
+    group: WalletOverridesGroup,
+    nextEnabled: boolean,
+  ) => {
+    setBusyWalletId(group.wallet_id);
+    setError(null);
+    try {
+      const expiresAt = nextEnabled ? ensureFutureResetIso(card) : null;
+      await setWalletOverride(group.wallet_id, 'bypass_peak_hours', {
+        enabled: nextEnabled,
+        expiry_mode: nextEnabled ? 'until_daily_reset' : 'manual',
+        expires_at: expiresAt,
+        reason: nextEnabled
+          ? 'Bypass peak hours (20:00–10:00 AST) enabled from Daily Progress'
+          : 'Restored peak hours window from Daily Progress',
+      });
+      await Promise.all([refetchOverrides(), refetch()]);
+      const name = card.display_name ?? card.name;
+      setNotice(
+        nextEnabled
+          ? `${name}: peak hours bypassed (24/7 volume routing active until daily reset).`
+          : `${name}: peak hours window restored.`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update peak hours bypass.');
     } finally {
       setBusyWalletId(null);
     }
@@ -730,6 +782,10 @@ export default function DailyProgress() {
                   const releaseOverrideOn = () => Boolean(releaseSwitch()?.enabled);
                   const exemptSwitch = () => overrideGroup()?.switches?.exempt_daily_quota ?? null;
                   const exemptDailyOn = () => Boolean(exemptSwitch()?.enabled);
+                  const bypassPeakSwitch = () =>
+                    overrideGroup()?.switches?.bypass_peak_hours ?? null;
+                  const bypassPeakOn = () =>
+                    Boolean(bypassPeakSwitch()?.enabled) || Boolean(card.bypass_peak_hours);
                   const fastSwitch = () => overrideGroup()?.switches?.priority_fast_mode ?? null;
                   const fastModeOn = () => Boolean(fastSwitch()?.enabled);
                   const fastBannerLabel = () => {
@@ -759,6 +815,8 @@ export default function DailyProgress() {
                     return card.plan_name;
                   };
                   const isOpenAiCard = () => card.name.trim().toUpperCase() === 'OPENAI';
+                  const isAlibabaCard = () => card.name.trim().toUpperCase() === 'ALIBABA';
+                  const paceChip = () => paceGearChipOf(card);
                   const isQuickBurnCard = () => {
                     const u = card.name.trim().toUpperCase();
                     return u === 'OPENAI' || u === 'ALIBABA';
@@ -784,8 +842,18 @@ export default function DailyProgress() {
                             <Show when={isOpenAiCard() && fastBannerLabel()}>
                               <span class="dp-chip dp-chip--warn">{fastBannerLabel()}</span>
                             </Show>
+                            <Show when={isAlibabaCard() && bypassPeakOn()}>
+                              <span class="dp-chip dp-chip--warn">Peak hours bypassed (24/7)</span>
+                            </Show>
                           </div>
                           <div class="dp-card__chips">
+                            <Show when={paceChip()}>
+                              {(pc) => (
+                                <span class={`dp-chip dp-chip--${pc().tone}`} title={pc().title}>
+                                  {pc().label}
+                                </span>
+                              )}
+                            </Show>
                             <Show when={dayBadge()}>
                               <span class="dp-chip dp-chip--day">{dayBadge()}</span>
                             </Show>
@@ -931,6 +999,26 @@ export default function DailyProgress() {
                                           : isBurnOn()
                                             ? 'Restore daily cap'
                                             : 'Quick-burn today (exempt daily cap)'}
+                                      </button>
+                                    </Show>
+                                    <Show when={isAlibabaCard()}>
+                                      <button
+                                        type="button"
+                                        class={`dp-reserve-btn ${
+                                          bypassPeakOn()
+                                            ? 'dp-reserve-btn--relock'
+                                            : 'dp-reserve-btn--release'
+                                        }`}
+                                        disabled={isBusy()}
+                                        onClick={() =>
+                                          void toggleBypassPeakHours(card, grp(), !bypassPeakOn())
+                                        }
+                                      >
+                                        {isBusy()
+                                          ? 'Updating…'
+                                          : bypassPeakOn()
+                                            ? 'Restore peak hours window'
+                                            : 'Bypass peak hours (20:00–10:00 AST)'}
                                       </button>
                                     </Show>
                                   </div>

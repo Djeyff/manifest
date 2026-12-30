@@ -103,6 +103,11 @@ export interface PublicQuotaWalletV2 {
   unlocks_at?: string | null;
   last_reading_at?: string | null;
   error?: string | null;
+  priority_fast_label?: string | null;
+  expected_left_pct?: number | null;
+  margin_pct?: number | null;
+  pace_gear?: 'cruise' | 'normal' | 'conserve' | null;
+  bypass_peak_hours?: boolean;
 }
 
 export interface PublicQuotaFeed {

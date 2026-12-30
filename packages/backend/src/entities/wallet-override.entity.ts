@@ -20,6 +20,7 @@ export const WALLET_OVERRIDE_SWITCHES = [
   'ignore_5h_pace',
   'release_reserve',
   'priority_fast_mode',
+  'bypass_peak_hours',
 ] as const;
 
 export type WalletOverrideSwitchKey = (typeof WALLET_OVERRIDE_SWITCHES)[number];

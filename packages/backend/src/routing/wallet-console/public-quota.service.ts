@@ -41,6 +41,54 @@ export type PublicWalletName = (typeof PUBLIC_WALLET_NAMES)[number];
 /** Pace status against an even spread of today's line over the working day. */
 export type PublicPace = 'ON_PACE' | 'SLOW' | 'FAST';
 
+/** Independent per-wallet cycle pace gear (RET-1448). */
+export type WalletPaceGear = 'cruise' | 'normal' | 'conserve';
+
+export interface WalletPaceSummary {
+  expected_left_pct: number | null;
+  margin_pct: number | null;
+  pace_gear: WalletPaceGear | null;
+}
+
+/**
+ * Pure per-wallet cycle pace calculator (RET-1448).
+ * Computed strictly independently per wallet so Alibaba (30-day pool) can be
+ * in `cruise` while OpenAI (7-day pool) is in `conserve` simultaneously.
+ */
+export function computeWalletPaceGear(params: {
+  actualLeftPct: number | null | undefined;
+  remainingDays: number | null | undefined;
+  totalDays: number | null | undefined;
+  exemptDailyQuota?: boolean;
+}): WalletPaceSummary {
+  const { actualLeftPct, remainingDays, totalDays, exemptDailyQuota = false } = params;
+  if (
+    typeof actualLeftPct !== 'number' ||
+    !Number.isFinite(actualLeftPct) ||
+    typeof remainingDays !== 'number' ||
+    !Number.isFinite(remainingDays) ||
+    typeof totalDays !== 'number' ||
+    !Number.isFinite(totalDays) ||
+    totalDays <= 0
+  ) {
+    return {
+      expected_left_pct: null,
+      margin_pct: null,
+      pace_gear: exemptDailyQuota ? 'cruise' : null,
+    };
+  }
+  const clampedRemaining = Math.max(0, Math.min(totalDays, remainingDays));
+  const expectedLeftPct = Math.round(((100 * clampedRemaining) / totalDays) * 100) / 100;
+  const marginPct = Math.round((actualLeftPct - expectedLeftPct) * 100) / 100;
+  const paceGear: WalletPaceGear =
+    exemptDailyQuota || marginPct >= 8 ? 'cruise' : marginPct < -5 ? 'conserve' : 'normal';
+  return {
+    expected_left_pct: expectedLeftPct,
+    margin_pct: marginPct,
+    pace_gear: paceGear,
+  };
+}
+
 /** Burn ≥15% faster than even spread is FAST; ≥15% slower is SLOW. */
 const PACE_FAST_RATIO = 1.15;
 const PACE_SLOW_RATIO = 0.85;
@@ -219,6 +267,12 @@ export interface PublicQuotaWalletV2 {
   error: string | null;
   /** Human-readable Priority Fast Mode status line when active (owner timezone). */
   priority_fast_label?: string | null;
+  /** Independent per-wallet cycle pace fields (RET-1448). */
+  expected_left_pct?: number | null;
+  margin_pct?: number | null;
+  pace_gear?: WalletPaceGear | null;
+  /** True when Alibaba peak-hours bypass (20:00–10:00 AST) override is active (RET-1448). */
+  bypass_peak_hours?: boolean;
 }
 
 export interface PublicQuotaFeed {
@@ -249,6 +303,7 @@ const RETIRED_PUBLIC_WALLETS = new Set(['MAIN', 'BACKUP']);
 interface GovernorDailyBlock {
   day_number?: number;
   total_days?: number;
+  remaining_days?: number;
   base_pct?: number;
   rollover_pct?: number;
   reserve_locked_pct?: number;
@@ -1171,10 +1226,28 @@ export class PublicQuotaService {
       }
     }
 
+    const openaiTotalDays =
+      typeof govDaily?.total_days === 'number' && govDaily.total_days > 0
+        ? govDaily.total_days
+        : WEEKLY_DAYS;
+    const openaiRemainingDays =
+      typeof govDaily?.remaining_days === 'number' && Number.isFinite(govDaily.remaining_days)
+        ? govDaily.remaining_days
+        : futureDays;
+    const openaiPace = computeWalletPaceGear({
+      actualLeftPct: weeklyLeft,
+      remainingDays: openaiRemainingDays,
+      totalDays: openaiTotalDays,
+      exemptDailyQuota: uiExemptDaily,
+    });
+
     return {
       name: 'OPENAI',
       plan_name: priorityFastLabel ?? PLAN_CHIP_BY_NAME.OPENAI,
       priority_fast_label: priorityFastLabel,
+      expected_left_pct: openaiPace.expected_left_pct,
+      margin_pct: openaiPace.margin_pct,
+      pace_gear: openaiPace.pace_gear,
       source: OPENAI_QUOTA_SOURCE,
       used_today_pct: todayUsed,
       allowed_today_pct: todayAllocation,
@@ -1287,9 +1360,19 @@ export class PublicQuotaService {
           ? round(Math.min(100, Math.max(0, (todayLeftPctPts / todayAllocation) * 100)), 2)
           : 0;
 
+      const geminiPace = computeWalletPaceGear({
+        actualLeftPct: weeklyLeftPct,
+        remainingDays: futureDays,
+        totalDays: WEEKLY_DAYS,
+        exemptDailyQuota: false,
+      });
+
       return {
         name: 'GEMINI',
         plan_name: 'Google AI / Antigravity',
+        expected_left_pct: geminiPace.expected_left_pct,
+        margin_pct: geminiPace.margin_pct,
+        pace_gear: geminiPace.pace_gear,
         source: 'google-ai-pro',
         used_today_pct: todayUsedPct,
         allowed_today_pct: todayAllocation,
@@ -1539,9 +1622,35 @@ export class PublicQuotaService {
           ? 'halted'
           : 'running';
 
+    const aliTotalDays =
+      typeof govDaily?.total_days === 'number' && govDaily.total_days > 0
+        ? govDaily.total_days
+        : 30;
+    const aliResetMs = state?.reset_at ? Date.parse(state.reset_at) : NaN;
+    const aliDerivedRemDays =
+      Number.isFinite(aliResetMs) && aliResetMs > nowMs
+        ? Math.min(aliTotalDays - 1, Math.max(0, Math.floor((aliResetMs - nowMs) / 86_400_000)))
+        : typeof govDaily?.day_number === 'number'
+          ? Math.max(0, aliTotalDays - govDaily.day_number)
+          : null;
+    const aliRemainingDays =
+      typeof govDaily?.remaining_days === 'number' && Number.isFinite(govDaily.remaining_days)
+        ? govDaily.remaining_days
+        : aliDerivedRemDays;
+    const alibabaPace = computeWalletPaceGear({
+      actualLeftPct: leftOverall,
+      remainingDays: aliRemainingDays,
+      totalDays: aliTotalDays,
+      exemptDailyQuota: uiExemptDaily,
+    });
+
     return {
       name: 'ALIBABA',
       plan_name: PLAN_CHIP_BY_NAME.ALIBABA,
+      expected_left_pct: alibabaPace.expected_left_pct,
+      margin_pct: alibabaPace.margin_pct,
+      pace_gear: alibabaPace.pace_gear,
+      bypass_peak_hours: Boolean(aliOv?.bypass_peak_hours),
       source: ALIBABA_QUOTA_SOURCE,
       // Percent fields of the v1-shaped card stay null: the ALIBABA pool is
       // a monthly credit pool, so its day numbers are credits, not %.

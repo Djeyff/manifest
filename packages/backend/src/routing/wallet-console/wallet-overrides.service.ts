@@ -33,6 +33,7 @@ export interface ActiveWalletOverrideFlags {
   exempt_daily_quota: boolean;
   exempt_curfew: boolean;
   ignore_5h_pace: boolean;
+  bypass_peak_hours: boolean;
   priority_fast_mode: {
     active: boolean;
     expiry_mode: string;
@@ -63,6 +64,7 @@ function emptyFlags(): ActiveWalletOverrideFlags {
     exempt_daily_quota: false,
     exempt_curfew: false,
     ignore_5h_pace: false,
+    bypass_peak_hours: false,
     priority_fast_mode: { active: false, expiry_mode: 'manual', expires_at: null },
   };
 }
@@ -74,6 +76,7 @@ function emptyExpiries(): Record<WalletOverrideSwitchKey, string | null> {
     ignore_5h_pace: null,
     release_reserve: null,
     priority_fast_mode: null,
+    bypass_peak_hours: null,
   };
 }
 
@@ -824,6 +827,9 @@ export class WalletOverridesService implements OnModuleInit, OnModuleDestroy {
         } else if (row.switch_key === 'ignore_5h_pace') {
           out.active_overrides[key].ignore_5h_pace = true;
           out.switch_expiries![key].ignore_5h_pace = expIso;
+        } else if (row.switch_key === 'bypass_peak_hours') {
+          out.active_overrides[key].bypass_peak_hours = true;
+          out.switch_expiries![key].bypass_peak_hours = expIso;
         }
       }
     } catch {

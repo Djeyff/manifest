@@ -1209,4 +1209,123 @@ describe('DailyProgress', () => {
       ),
     );
   });
+
+  it('renders independent per-wallet pace chips and 1-tap Bypass peak hours button on ALIBABA (RET-1448)', async () => {
+    mockGetPublicQuota.mockResolvedValue({
+      wallets: {},
+      wallets_v2: [
+        {
+          name: 'OPENAI',
+          display_name: 'CODEX (OpenAI Pro 100)',
+          plan_name: 'ChatGPT Pro 100 / Codex',
+          source: 'openai-codex',
+          used_today_pct: 5,
+          allowed_today_pct: 10,
+          base_pct: 10,
+          reserve_today_pct: 0,
+          rollover_pct: 0,
+          day_resets_at: '2026-12-31T22:00:00Z',
+          five_h_used_pct: null,
+          five_h_resets_at: null,
+          five_h_rule: 'none',
+          weekly_used_pct: 80,
+          weekly_pct_left: 20,
+          weekly_resets_at: '2027-01-04T22:00:00Z',
+          pace: null,
+          expected_left_pct: 57.14,
+          margin_pct: -37.14,
+          pace_gear: 'conserve',
+          parked: false,
+          stale: false,
+          polled_at: '2026-12-30T00:00:00Z',
+          limit_exposed: true,
+          counter: null,
+          note: null,
+          published: true,
+          left_overall_pct: 20,
+          left_today_pct: 50,
+          state: 'running',
+          state_code: 'running',
+        },
+        {
+          name: 'ALIBABA',
+          display_name: 'ALIBABA (Qwen)',
+          plan_name: 'Alibaba Token Plan',
+          source: 'alibaba-credits',
+          used_today_pct: 1,
+          allowed_today_pct: 10,
+          base_pct: 3.33,
+          reserve_today_pct: 0,
+          rollover_pct: 6.67,
+          day_resets_at: '2026-12-31T16:00:00Z',
+          five_h_used_pct: null,
+          five_h_resets_at: null,
+          five_h_rule: 'none',
+          weekly_used_pct: 68,
+          weekly_pct_left: 32,
+          weekly_resets_at: '2027-01-05T16:00:00Z',
+          pace: null,
+          expected_left_pct: 20,
+          margin_pct: 12,
+          pace_gear: 'cruise',
+          bypass_peak_hours: false,
+          parked: false,
+          stale: false,
+          polled_at: '2026-12-30T00:00:00Z',
+          limit_exposed: true,
+          counter: null,
+          note: null,
+          published: true,
+          left_overall_pct: 32,
+          left_today_pct: 90,
+          state: 'running',
+          state_code: 'running',
+        },
+      ],
+      tick_at: '2026-12-30T00:00:00Z',
+      generated_at: '2026-12-30T00:00:00Z',
+      stale: false,
+      polled_at: '2026-12-30T00:00:00Z',
+      ration_available: true,
+      ration_unavailable_reason: null,
+    });
+    mockFetchWalletOverrides.mockResolvedValue({
+      wallets: [
+        {
+          wallet_id: 'w-alibaba',
+          wallet_name: 'ALIBABA (Qwen)',
+          switches: {
+            release_reserve: { enabled: false },
+            exempt_curfew: { enabled: false },
+            exempt_daily_quota: { enabled: false },
+            bypass_peak_hours: { enabled: false },
+            ignore_5h_pace: { enabled: false },
+            priority_fast_mode: { enabled: false },
+          },
+        },
+      ],
+      active: [],
+      active_count: 0,
+      published_at: '2026-12-30T00:00:00Z',
+    });
+    mockSetWalletOverride.mockResolvedValue({ changed: true });
+
+    render(() => <DailyProgress />);
+    await waitFor(() => {
+      expect(screen.getByText('Pace: Conserve')).toBeTruthy();
+      expect(screen.getByText('Pace: Cruise')).toBeTruthy();
+    });
+    const peakBtn = screen.getByRole('button', { name: 'Bypass peak hours (20:00–10:00 AST)' });
+    fireEvent.click(peakBtn);
+    await waitFor(() =>
+      expect(mockSetWalletOverride).toHaveBeenCalledWith(
+        'w-alibaba',
+        'bypass_peak_hours',
+        expect.objectContaining({
+          enabled: true,
+          expiry_mode: 'until_daily_reset',
+        }),
+      ),
+    );
+  });
 });

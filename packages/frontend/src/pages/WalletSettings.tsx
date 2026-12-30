@@ -95,6 +95,11 @@ const OVERRIDE_SWITCH_META: Record<
     description:
       'Remove the daily ration cap for this wallet so you can burn from the full remaining pool immediately.',
   },
+  bypass_peak_hours: {
+    title: 'Bypass peak hours (20:00–10:00 AST)',
+    description:
+      'Keep Alibaba/Qwen volume routing active 24/7 even during peak hours (20:00–10:00 AST) until expiry.',
+  },
   ignore_5h_pace: {
     title: 'Ignore 5-hour pace',
     description: 'Allow burning into the 5-hour safety tail (hard provider 429 cap still binds).',
@@ -126,9 +131,11 @@ function walletHas5hWindow(w: WalletListItem): boolean {
 function visibleSwitchesForWallet(w: WalletListItem): WalletOverrideSwitchKey[] {
   const hay = `${w.id} ${w.name}`.toLowerCase();
   const isOpenAi = hay.includes('openai') || hay.includes('codex');
+  const isAlibaba = hay.includes('alibaba') || hay.includes('qwen');
   return WALLET_OVERRIDE_SWITCHES.filter((key) => {
     if (key === 'ignore_5h_pace' && !walletHas5hWindow(w)) return false;
     if (key === 'priority_fast_mode' && !isOpenAi) return false;
+    if (key === 'bypass_peak_hours' && !isAlibaba) return false;
     return true;
   });
 }

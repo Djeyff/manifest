@@ -130,9 +130,11 @@ describe('WalletOverridesService (RET-1069)', () => {
       'ignore_5h_pace',
       'release_reserve',
       'priority_fast_mode',
+      'bypass_peak_hours',
     ]);
     expect(res.wallets[0].switches.exempt_curfew.enabled).toBe(false);
     expect(res.wallets[0].switches.release_reserve.enabled).toBe(false);
+    expect(res.wallets[0].switches.bypass_peak_hours.enabled).toBe(false);
   });
 
   it('enabling release_reserve also unparks governed keys via console.releaseWallet', async () => {
@@ -409,6 +411,43 @@ describe('WalletOverridesService (RET-1069)', () => {
       else process.env.MANIFEST_COCKPIT_OVERRIDES_FILE = origOv;
       if (origGov === undefined) delete process.env.MANIFEST_WALLET_GOVERNOR_FILE;
       else process.env.MANIFEST_WALLET_GOVERNOR_FILE = origGov;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('publishes bypass_peak_hours into active_overrides and switch_expiries and expires fail-closed (RET-1448)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ov-bypass-peak-'));
+    const origOv = process.env.MANIFEST_COCKPIT_OVERRIDES_FILE;
+    process.env.MANIFEST_COCKPIT_OVERRIDES_FILE = join(dir, 'cockpit-overrides-v2.json');
+    try {
+      const { service, overrideRepo } = buildHarness();
+      overrideRepo.rows.push({
+        wallet_id: 'w-alibaba',
+        wallet_name: 'ALIBABA (Qwen)',
+        switch_key: 'bypass_peak_hours',
+        enabled: true,
+        expiry_mode: 'until_daily_reset',
+        expires_at: '2026-12-30T16:00:00.000Z',
+        updated_at: '2026-12-29T23:00:00.000Z',
+      });
+
+      const activeSnap = await service.getActiveOverridesSnapshot(
+        Date.parse('2026-12-30T02:00:00.000Z'),
+      );
+      expect(activeSnap.active_overrides.alibaba.bypass_peak_hours).toBe(true);
+      expect(activeSnap.switch_expiries?.alibaba.bypass_peak_hours).toBe(
+        '2026-12-30T16:00:00.000Z',
+      );
+      expect(activeSnap.active_overrides.openai.bypass_peak_hours).toBe(false);
+
+      const expiredSnap = await service.getActiveOverridesSnapshot(
+        Date.parse('2026-12-30T16:01:00.000Z'),
+      );
+      expect(expiredSnap.active_overrides.alibaba.bypass_peak_hours).toBe(false);
+      expect(expiredSnap.switch_expiries?.alibaba.bypass_peak_hours).toBeNull();
+    } finally {
+      if (origOv === undefined) delete process.env.MANIFEST_COCKPIT_OVERRIDES_FILE;
+      else process.env.MANIFEST_COCKPIT_OVERRIDES_FILE = origOv;
       rmSync(dir, { recursive: true, force: true });
     }
   });

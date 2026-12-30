@@ -1,4 +1,8 @@
-import { PublicQuotaService, publicQuotaFilePath } from './public-quota.service';
+import {
+  PublicQuotaService,
+  computeWalletPaceGear,
+  publicQuotaFilePath,
+} from './public-quota.service';
 import { writeFileSync, mkdtempSync, existsSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -737,6 +741,50 @@ describe('PublicQuotaService (ret500-nodupe)', () => {
       const main = feed.wallets_v2!.find((c) => c.name === 'MAIN')!;
       expect(main.day_resets_at).toBeNull();
       expect(main.reserve_today_pct).toBeNull();
+    });
+  });
+
+  describe('computeWalletPaceGear (RET-1448 independent per-wallet gears)', () => {
+    it('paces 30-day Alibaba in cruise simultaneously with 7-day OpenAI in conserve', () => {
+      const alibaba = computeWalletPaceGear({
+        actualLeftPct: 31.94,
+        remainingDays: 6,
+        totalDays: 30,
+        exemptDailyQuota: false,
+      });
+      const openai = computeWalletPaceGear({
+        actualLeftPct: 20.0,
+        remainingDays: 4,
+        totalDays: 7,
+        exemptDailyQuota: false,
+      });
+      expect(alibaba).toEqual({
+        expected_left_pct: 20,
+        margin_pct: 11.94,
+        pace_gear: 'cruise',
+      });
+      expect(openai).toEqual({
+        expected_left_pct: 57.14,
+        margin_pct: -37.14,
+        pace_gear: 'conserve',
+      });
+    });
+
+    it('paces 7-day OpenAI Day 1 at 84% left as normal unless exempt_daily_quota promotes to cruise', () => {
+      const normal = computeWalletPaceGear({
+        actualLeftPct: 84.0,
+        remainingDays: 6,
+        totalDays: 7,
+        exemptDailyQuota: false,
+      });
+      const cruise = computeWalletPaceGear({
+        actualLeftPct: 84.0,
+        remainingDays: 6,
+        totalDays: 7,
+        exemptDailyQuota: true,
+      });
+      expect(normal.pace_gear).toBe('normal');
+      expect(cruise.pace_gear).toBe('cruise');
     });
   });
 });

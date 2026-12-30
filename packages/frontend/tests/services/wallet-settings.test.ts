@@ -94,6 +94,7 @@ describe('wallet settings client paths', () => {
     ]);
     expect(overrideSwitchLabel('exempt_curfew')).toBe('Exempt from curfew');
     expect(overrideSwitchLabel('exempt_daily_quota')).toBe('Exempt from daily quota');
+    expect(overrideSwitchLabel('bypass_peak_hours')).toBe('Bypass peak hours (20:00–10:00 AST)');
     expect(overrideSwitchLabel('ignore_5h_pace')).toBe('Ignore 5-hour pace');
     expect(formatOverrideExpiry('manual', null)).toBe('until turned off');
     expect(formatOverrideExpiry('next_curfew', '2026-12-11T04:30:00.000Z')).toContain(
