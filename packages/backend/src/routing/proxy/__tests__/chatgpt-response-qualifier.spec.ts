@@ -476,6 +476,89 @@ describe('qualifyChatGptResponse', () => {
     });
   });
 
+  describe('inbound abort signal (RET-1452)', () => {
+    it('rethrows a stream failure caused by an aborted signal instead of a fake 502', async () => {
+      const controller = new AbortController();
+      const abortError = new Error('The operation was aborted.');
+      abortError.name = 'AbortError';
+      let reads = 0;
+      const disconnected = new Response(
+        new ReadableStream<Uint8Array>({
+          pull() {
+            reads += 1;
+            controller.abort(abortError);
+            throw abortError;
+          },
+        }),
+        { status: 200 },
+      );
+
+      await expect(
+        qualifyChatGptResponse(disconnected, {
+          downstreamFormat: 'chat-completions',
+          signal: controller.signal,
+        }),
+      ).rejects.toBe(abortError);
+
+      expect(reads).toBe(1);
+      expect(controller.signal.aborted).toBe(true);
+    });
+
+    it.each([
+      ['an unaborted signal', () => new AbortController().signal],
+      ['no signal at all', () => undefined],
+    ])(
+      'keeps a genuine upstream stream drop as 502 upstream_stream_error with %s',
+      async (_label, makeSignal) => {
+        const failed = new Response(
+          new ReadableStream<Uint8Array>({
+            start(streamController) {
+              streamController.error(new Error('socket closed'));
+            },
+          }),
+          { status: 200 },
+        );
+
+        const response = await qualifyChatGptResponse(failed, {
+          downstreamFormat: 'chat-completions',
+          signal: makeSignal(),
+        });
+
+        expect(response.status).toBe(502);
+        await expect(response.json()).resolves.toMatchObject({
+          error: {
+            message: 'ChatGPT Codex stream failed before producing output',
+            code: 'upstream_stream_error',
+          },
+        });
+      },
+    );
+
+    it('still delivers output when the signal aborts on a stream that never failed', async () => {
+      const controller = new AbortController();
+      const source = new Response(
+        new ReadableStream<Uint8Array>({
+          start(streamController) {
+            streamController.enqueue(
+              new TextEncoder().encode(event('response.output_text.delta', { delta: 'Hello' })),
+            );
+            streamController.close();
+            controller.abort();
+          },
+        }),
+        { status: 200 },
+      );
+
+      const response = await qualifyChatGptResponse(source, {
+        downstreamFormat: 'chat-completions',
+        signal: controller.signal,
+      });
+
+      expect(response.status).toBe(200);
+      await expect(response.text()).resolves.toContain('Hello');
+    });
+  });
+
   it('propagates source errors that happen after qualification', async () => {
     let pullCount = 0;
     const source = new Response(
