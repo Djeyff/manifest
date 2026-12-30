@@ -94,7 +94,7 @@ import { CopilotTokenService } from './copilot-token.service';
 import { ReasoningContentCache } from './reasoning-content-cache';
 import { buildProviderExtraHeaders } from './provider-hooks';
 import { shouldTriggerFallback } from './fallback-status-codes';
-import { peekStream, STREAM_WARMUP_MS } from './stream-warmup';
+import { peekStream, STREAM_WARMUP_MS, throwIfCallerDisconnected } from './stream-warmup';
 import { inferProviderFromModelName } from '../../common/utils/provider-aliases';
 import { normalizeProviderModel } from '../../common/utils/anthropic-model-id';
 import {
@@ -141,6 +141,12 @@ type AttemptTaggedError = Error & { [PROVIDER_ATTEMPT_REF]?: ProviderAttemptRef 
 function attemptFromError(error: unknown): ProviderAttemptRef | undefined {
   return error instanceof Error ? (error as AttemptTaggedError)[PROVIDER_ATTEMPT_REF] : undefined;
 }
+
+/**
+ * A provider outcome the fallback chain already observed for an Attempt whose row
+ * is still `pending`. See `unsettled` in tryFallbacks.
+ */
+type UnsettledHopFailure = Pick<FailedFallback, 'attempt' | 'status' | 'errorBody'>;
 
 export interface FailedFallback {
   model: string;
@@ -279,6 +285,15 @@ export class ProxyFallbackService {
     walletCaller?: WalletGateCallerContext,
     /** Soft sticky wallet preference (`x-manifest-preferred-wallet`, RET-1211). */
     preferredWallet?: string,
+    /**
+     * The primary's terminal failure, when the chain runs because the primary
+     * provider answered with one. The chain carries that failure in local state
+     * until it ends, so its row would stay `pending` the whole time and a caller
+     * disconnect would rewrite a provider that did answer as a no-outcome
+     * cancellation. Handing it over lets the first fallback Attempt finalize the
+     * primary as the superseded failure it already is (RET-1452).
+     */
+    primaryFailure?: UnsettledHopFailure,
   ): Promise<{
     success: {
       forward: ForwardResult;
@@ -294,6 +309,26 @@ export class ProxyFallbackService {
     failures: FailedFallback[];
   }> {
     const failures: FailedFallback[] = [];
+
+    // A failed hop has no terminal writer until the chain ends, so its row stays
+    // `pending` while later routes run. A caller disconnect throws out of the chain
+    // and skips that writer, leaving the cancellation sweep to finish the row as
+    // `cancelled` — which erases a real provider fault from Attempt metrics. So the
+    // chain finalizes a known failure itself at the last await point before the
+    // Attempt that supersedes it, keeping exactly one pending-row failure write per
+    // hop from here. A chain that runs to completion still records its hops through
+    // the end-of-chain writer, which owns the full hop metadata.
+    let unsettled: UnsettledHopFailure | null = primaryFailure ?? null;
+    const settleUnsettled = async (): Promise<void> => {
+      const hop = unsettled;
+      if (!hop) return;
+      unsettled = null;
+      await hop.attempt?.completeFailure?.({
+        status: hop.status,
+        errorBody: hop.errorBody,
+        superseded: true,
+      });
+    };
 
     // Track auth types that already failed per provider so fallbacks for the
     // same provider try a different credential (fixes #1272). Only used on
@@ -363,22 +398,24 @@ export class ProxyFallbackService {
         this.logger.debug(
           `Fallback ${i}: credential failure model=${model} provider=${provider} reason=${credentials.reason}`,
         );
-        failures.push(
-          buildCredentialFailureFallback({
-            model,
+        // This hop opens its own Attempt, which supersedes the previous failure.
+        await settleUnsettled();
+        const credentialFailure = buildCredentialFailureFallback({
+          model,
+          provider,
+          fallbackIndex: i,
+          authType,
+          tenantProviderId: credentials.tenantProviderId,
+          keyLabel: providerKeyLabel,
+          presentation: presentCredentialFailure(
+            credentials.reason,
             provider,
-            fallbackIndex: i,
-            authType,
-            tenantProviderId: credentials.tenantProviderId,
-            keyLabel: providerKeyLabel,
-            presentation: presentCredentialFailure(
-              credentials.reason,
-              provider,
-              credentialDashboardUrl ?? 'the dashboard',
-            ),
-            startProviderAttempt,
-          }),
-        );
+            credentialDashboardUrl ?? 'the dashboard',
+          ),
+          startProviderAttempt,
+        });
+        failures.push(credentialFailure);
+        unsettled = credentialFailure;
         continue;
       }
       // resolveRouteCredentials always reports the row it selected, which may
@@ -389,6 +426,10 @@ export class ProxyFallbackService {
       this.logger.log(
         `Fallback ${i}: trying model=${model} provider=${provider} auth_type=${authType} (primary=${primaryModel})`,
       );
+
+      // About to open this hop's Attempt: whatever failed before it is superseded
+      // now, not when the chain happens to end.
+      await settleUnsettled();
 
       // A hop's stream is warmed up exactly like the primary's: a 200 that
       // never sends a byte becomes a failed hop, so the next route still gets
@@ -421,7 +462,7 @@ export class ProxyFallbackService {
           tenantProviderId,
           startProviderAttempt,
         }),
-        { stream, provider, model },
+        { stream, provider, model, signal },
       );
 
       // Autofix runs on a failed fallback hop too, not just the primary: a
@@ -481,10 +522,11 @@ export class ProxyFallbackService {
         autofix: autofixAttempt?.record,
         autofixRole: 'original',
       });
-
       if (finalForward.response.ok) {
         // The hop that failed first is still recorded when Autofix recovers it,
-        // so a healed fallback keeps the same audit trail as a healed primary.
+        // so a healed fallback keeps the same audit trail as a healed primary. Its
+        // row was finalized when Autofix opened the patched retry, so the chain has
+        // nothing left to settle here.
         if (retrySent) failures.push(originalFailure());
         return {
           success: {
@@ -508,9 +550,11 @@ export class ProxyFallbackService {
       const errorBody = await finalForward.response.text();
       await finalForward.attempt?.finishRecording?.(recordingResponseFromText(errorBody));
       // A failed patched retry is a second provider attempt: record the original
-      // hop too, so Autofix never leaves it dangling `pending`.
+      // hop too, so Autofix never leaves it dangling `pending`. Autofix already
+      // finalized that first Attempt when it sent the patched retry, so only this
+      // one still awaits a terminal writer.
       if (retrySent) failures.push(originalFailure());
-      failures.push({
+      const hopFailure: FailedFallback = {
         model,
         provider,
         fallbackIndex: i,
@@ -526,7 +570,9 @@ export class ProxyFallbackService {
         ...(autofixAttempt
           ? { autofix: autofixAttempt.record, autofixRole: retrySent ? 'retry' : 'original' }
           : {}),
-      });
+      };
+      failures.push(hopFailure);
+      unsettled = hopFailure;
 
       const existing = failedAuthByProvider.get(provider.toLowerCase());
       const updated = new Set(existing);
@@ -575,6 +621,9 @@ export class ProxyFallbackService {
       authType: input.authType,
       apiMode: input.apiMode,
       requestBody: input.requestBody,
+      // Same reason as the primary hop: a caller disconnect during the patched
+      // retry must propagate, not degrade to the hop's original failure.
+      signal: input.signal,
       // Warm up the patched retry before Autofix sees it, so a retry whose
       // stream stalls counts as a failed patch rather than a healed request.
       reforward: async (healedBody) =>
@@ -603,7 +652,7 @@ export class ProxyFallbackService {
    */
   private async warmUpStreamBody(
     forward: ForwardResult,
-    opts: { stream: boolean; provider: string; model: string },
+    opts: { stream: boolean; provider: string; model: string; signal?: AbortSignal },
   ): Promise<ForwardResult> {
     const { response, attempt } = forward;
     if (!opts.stream || !response.ok || !response.body) return forward;
@@ -618,6 +667,9 @@ export class ProxyFallbackService {
         }),
       };
     }
+    // A hop whose stream died because the caller left is not a failed provider:
+    // rethrow so the request is recorded cancelled and no further route is spent.
+    throwIfCallerDisconnected(warmup, opts.signal);
     if (attempt) attempt.completedAtMs = Date.now();
     this.logger.warn(
       `Fallback stream warmup failed: provider=${opts.provider} model=${opts.model} reason=${warmup.reason} message=${warmup.message}`,

@@ -1,4 +1,10 @@
-import { DEFAULT_STREAM_WARMUP_MS, parseStreamWarmupMs, peekStream } from '../stream-warmup';
+import {
+  DEFAULT_STREAM_WARMUP_MS,
+  parseStreamWarmupMs,
+  peekStream,
+  throwIfCallerDisconnected,
+  type WarmupFailure,
+} from '../stream-warmup';
 
 function makeStream(chunks: Uint8Array[], delayMs = 0): ReadableStream<Uint8Array> {
   let i = 0;
@@ -129,6 +135,126 @@ describe('peekStream', () => {
       expect(result.reason).toBe('error');
       expect(result.message).toContain('provider died');
     }
+  });
+
+  // RET-1452. A caller disconnect tears the provider stream down from under the
+  // peek, which is indistinguishable from a dead upstream by the read failure
+  // alone. peekStream hands the original error back on the failure so a call site
+  // holding the inbound abort signal can rethrow it — and only rethrow it when
+  // that signal is aborted, so the request reads as a cancellation instead of the
+  // warm-up provider fault it looks like.
+  describe('caller disconnect evidence', () => {
+    const NOT_THROWN = Symbol('not thrown');
+    /** Runs a guard so the test can assert the thrown value's identity. */
+    const captureThrow = (run: () => void): unknown => {
+      try {
+        run();
+        return NOT_THROWN;
+      } catch (err) {
+        return err;
+      }
+    };
+
+    it('hands the original read error back on an error failure', async () => {
+      const dropped = new Error('socket closed mid-stream');
+      const result = await peekStream(
+        new ReadableStream<Uint8Array>({
+          pull() {
+            throw dropped;
+          },
+        }),
+        5000,
+      );
+
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.reason).toBe('error');
+        expect(result.message).toContain('socket closed mid-stream');
+        // Identity, not a copy: the call site rethrows this exact error, so the
+        // controller sees the same error the provider stream rejected with.
+        expect(result.error).toBe(dropped);
+      }
+    });
+
+    it('rethrows the carried error when the inbound signal is aborted', () => {
+      const disconnect = new Error('The operation was aborted.');
+      disconnect.name = 'AbortError';
+      const controller = new AbortController();
+      controller.abort(disconnect);
+      const failure: WarmupFailure = {
+        ok: false,
+        reason: 'error',
+        message: disconnect.message,
+        error: disconnect,
+      };
+
+      expect(captureThrow(() => throwIfCallerDisconnected(failure, controller.signal))).toBe(
+        disconnect,
+      );
+    });
+
+    it.each([
+      ['an unaborted signal', () => new AbortController().signal],
+      ['no signal at all', () => undefined],
+    ])('keeps a genuine upstream drop as a warm-up failure with %s', (_label, makeSignal) => {
+      const dropped = new Error('provider died');
+      const failure: WarmupFailure = {
+        ok: false,
+        reason: 'error',
+        message: dropped.message,
+        error: dropped,
+      };
+
+      expect(captureThrow(() => throwIfCallerDisconnected(failure, makeSignal()))).toBe(NOT_THROWN);
+    });
+
+    it('gives a timeout no underlying error, so an aborted caller keeps the fallback path', async () => {
+      const timedOut = await peekStream(hangingStream(), 100);
+
+      expect(timedOut.ok).toBe(false);
+      if (!timedOut.ok) {
+        expect(timedOut.reason).toBe('timeout');
+        // A stall has no error to attribute to the caller, so the guard must not
+        // fire on it and the existing warm-up failure behavior stands.
+        expect(timedOut.error).toBeUndefined();
+        const controller = new AbortController();
+        controller.abort();
+        expect(captureThrow(() => throwIfCallerDisconnected(timedOut, controller.signal))).toBe(
+          NOT_THROWN,
+        );
+      }
+    });
+
+    it('propagates a real disconnect through the peek and the guard together', async () => {
+      const controller = new AbortController();
+      const abortError = new Error('The operation was aborted.');
+      abortError.name = 'AbortError';
+      const disconnected = new ReadableStream<Uint8Array>({
+        pull() {
+          controller.abort(abortError);
+          throw abortError;
+        },
+      });
+
+      const result = await peekStream(disconnected, 5000);
+
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(captureThrow(() => throwIfCallerDisconnected(result, controller.signal))).toBe(
+          abortError,
+        );
+      }
+    });
+
+    it('serves the peeked stream unchanged when nothing fails', async () => {
+      const data = new TextEncoder().encode('data: hello');
+      const result = await peekStream(makeStream([data]), 5000);
+
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(await collectStream(result.stream)).toContain('hello');
+      }
+    });
   });
 
   it('replays buffered chunk before remaining data', async () => {

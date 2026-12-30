@@ -2423,6 +2423,73 @@ describe('ProviderClient', () => {
   });
 
   describe('ChatGPT subscription provider', () => {
+    // RET-1452: the committed qualifier tests call qualifyChatGptResponse
+    // directly, so nothing pinned the inbound signal onto the production
+    // path. These go through ProviderClient.forward: dropping the signal at
+    // the call site turns a client disconnect back into a fake provider 502.
+    describe('inbound abort during qualification', () => {
+      /**
+       * Codex SSE body that answers with headers and one non-terminal event, then
+       * dies on the following read. onDie runs at the death, so the test can abort
+       * the inbound signal first and make the failure look like a disconnect.
+       */
+      const dyingCodexStream = (onDie: () => void): Response => {
+        const encoder = new TextEncoder();
+        let reads = 0;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              reads += 1;
+              if (reads === 1) {
+                controller.enqueue(encoder.encode('event: response.created\n\n'));
+                return;
+              }
+              onDie();
+              throw new Error('socket closed');
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        );
+      };
+
+      const forwardCodex = (signal?: AbortSignal) =>
+        client.forward({
+          provider: 'openai',
+          apiKey: 'oauth-token',
+          model: 'gpt-5.3-codex',
+          body,
+          stream: true,
+          authType: 'subscription',
+          signal,
+        });
+
+      it('rejects with the original abort error when the caller disconnects mid-stream', async () => {
+        const controller = new AbortController();
+        const abortError = new Error('The operation was aborted.');
+        abortError.name = 'AbortError';
+        mockFetch.mockResolvedValue(
+          dyingCodexStream(() => {
+            controller.abort(abortError);
+            throw abortError;
+          }),
+        );
+
+        await expect(forwardCodex(controller.signal)).rejects.toBe(abortError);
+        expect(controller.signal.aborted).toBe(true);
+      });
+
+      it('keeps a genuine upstream drop as a 502 upstream_stream_error', async () => {
+        mockFetch.mockResolvedValue(dyingCodexStream(() => undefined));
+
+        const result = await forwardCodex(new AbortController().signal);
+
+        expect(result.response.status).toBe(502);
+        await expect(result.response.json()).resolves.toMatchObject({
+          error: { code: 'upstream_stream_error' },
+        });
+      });
+    });
+
     it.each([
       ['priority', 'priority'],
       [undefined, undefined],

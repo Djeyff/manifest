@@ -6,6 +6,7 @@ import type { ForwardResult } from '../../proxy/provider-client';
 import { AutofixService, type MaybeHealParams } from '../autofix.service';
 import { HealContractError, type HealingClient } from '../healing-client';
 import type { HealResponse } from '../phoenix.types';
+import type { ProviderAttemptRef } from '../../proxy/proxy-types';
 
 // ---------------------------------------------------------------------------
 // Test helpers
@@ -1179,6 +1180,197 @@ describe('AutofixService', () => {
       expect(result!.record.outcome).toBe('exhausted');
       expect(result!.record.chain).toEqual([]);
       expect(result!.forward.response.status).toBe(400);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // maybeHeal — caller disconnect (RET-1452). A client/proxy abort during the
+  // patched retry is not a provider fault: it must reach the controller's
+  // cancellation handler instead of degrading to the original error.
+  // -------------------------------------------------------------------------
+  describe('maybeHeal caller disconnect', () => {
+    /** An Attempt ref whose terminal row write the test can observe. */
+    type TrackedAttempt = ProviderAttemptRef & { completeFailure: jest.Mock };
+
+    function attemptRef(): TrackedAttempt {
+      return {
+        id: 'attempt-1',
+        attemptNumber: 1,
+        startedAtMs: 1_000,
+        startedAt: '1970-01-01T00:00:01.000Z',
+        pendingWrite: Promise.resolve(true),
+        completeFailure: jest.fn().mockResolvedValue(undefined),
+      };
+    }
+
+    function trackedForward(body: string, status: number): ForwardResult {
+      return { ...makeForward(body, status), attempt: attemptRef() };
+    }
+
+    function healedOnce(): HealingClientMock {
+      const client = makeHealingClient();
+      client.heal.mockResolvedValue(patchedHeal());
+      return client;
+    }
+
+    function serviceFor(client: HealingClientMock): AutofixService {
+      const { repo } = makeAgentRepo(() => ({ autofix_enabled: true }));
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      return makeService({ client: client as unknown as HealingClient, repo });
+    }
+
+    const ORIGINAL_BODY = '{"error":{"message":"boom"}}';
+
+    it('rethrows the abort instead of degrading to the original provider error', async () => {
+      const controller = new AbortController();
+      const abortError = new Error('The operation was aborted.');
+      abortError.name = 'AbortError';
+      controller.abort(abortError);
+      const reforward = jest.fn().mockRejectedValue(abortError);
+      const params = {
+        ...makeParams({ forward: trackedForward(ORIGINAL_BODY, 400), reforward }),
+        signal: controller.signal,
+      } as MaybeHealParams;
+
+      await expect(serviceFor(healedOnce()).maybeHeal(params)).rejects.toBe(abortError);
+    });
+
+    it('still reports the synthetic 499 for the retry that never completed', async () => {
+      const client = healedOnce();
+      const controller = new AbortController();
+      const abortError = new Error('aborted mid-retry');
+      controller.abort(abortError);
+      const reforward = jest.fn().mockRejectedValue(abortError);
+      const params = {
+        ...makeParams({ forward: trackedForward(ORIGINAL_BODY, 400), reforward }),
+        signal: controller.signal,
+      } as MaybeHealParams;
+
+      await expect(serviceFor(client).maybeHeal(params)).rejects.toBe(abortError);
+      expect(client.reportOutcome).toHaveBeenCalledWith(
+        'heal-1',
+        {
+          retryStatusCode: 499,
+          error: {
+            message: 'patched retry never completed: aborted mid-retry',
+            type: 'retry_not_completed',
+          },
+        },
+        { harness: 'other' },
+      );
+    });
+
+    it('keeps degrading to the original error when the retry fails and the caller is connected', async () => {
+      const client = healedOnce();
+      const reforward = jest.fn().mockRejectedValue(new Error('socket hang up'));
+      const params = {
+        ...makeParams({ forward: trackedForward(ORIGINAL_BODY, 400), reforward }),
+        signal: new AbortController().signal,
+      } as MaybeHealParams;
+
+      const result = await serviceFor(client).maybeHeal(params);
+
+      expect(result!.forward.response.status).toBe(400);
+      await expect(result!.forward.response.text()).resolves.toBe(ORIGINAL_BODY);
+      expect(result!.record.outcome).toBe('unfixable');
+      expect(result!.record.chain).toHaveLength(1);
+    });
+
+    it('rethrows an unexpected throw from the outer backstop once the caller is gone', async () => {
+      const client = healedOnce();
+      const controller = new AbortController();
+      controller.abort();
+      // The patched retry answers non-ok and its body read fails, which only the
+      // outer backstop sees. With the caller gone the death must propagate.
+      const unreadableRetry = {
+        response: {
+          ok: false,
+          status: 400,
+          text: () => Promise.reject(new Error('body read failed after abort')),
+        },
+      } as unknown as ForwardResult;
+      const reforward = jest.fn().mockResolvedValue(unreadableRetry);
+      const params = {
+        ...makeParams({ forward: trackedForward(ORIGINAL_BODY, 400), reforward }),
+        signal: controller.signal,
+      } as MaybeHealParams;
+
+      await expect(serviceFor(client).maybeHeal(params)).rejects.toThrow(
+        'body read failed after abort',
+      );
+    });
+
+    it('finishes the answered hop before the patched retry is sent', async () => {
+      const forward = trackedForward(ORIGINAL_BODY, 400);
+      const attempt = forward.attempt as TrackedAttempt;
+      const order: string[] = [];
+      attempt.completeFailure.mockImplementation(async () => {
+        order.push('hop-row-finalized');
+      });
+      const reforward = jest.fn().mockImplementation(async () => {
+        order.push('retry-sent');
+        throw new Error('socket hang up');
+      });
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      await serviceFor(healedOnce()).maybeHeal(makeParams({ forward, reforward }));
+
+      // A patched retry is a new Attempt, so the hop it replaces is superseded
+      // here. Left pending, a caller disconnect during the retry would let the
+      // cancellation sweep rewrite a provider that answered as a no-outcome
+      // cancellation and drop it from Attempt metrics (RET-1452).
+      expect(attempt.completeFailure).toHaveBeenCalledWith({
+        status: 400,
+        errorBody: ORIGINAL_BODY,
+        superseded: true,
+      });
+      // Before, not after: the write has to land while the chain can still await it.
+      expect(order).toEqual(['hop-row-finalized', 'retry-sent']);
+    });
+
+    it('leaves the patched retry row to the chain that continues past it', async () => {
+      const RESTART_BODY = '{"error":{"message":"still broken"}}';
+      const originalAttempt = attemptRef();
+      const retryAttempt = attemptRef();
+      retryAttempt.id = 'attempt-retry';
+      const forward = { ...makeForward(ORIGINAL_BODY, 400), attempt: originalAttempt };
+      const reforward = jest
+        .fn()
+        .mockResolvedValue({ ...makeForward(RESTART_BODY, 500), attempt: retryAttempt });
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      const result = await serviceFor(healedOnce()).maybeHeal(makeParams({ forward, reforward }));
+
+      // The hop Autofix replaced is finalized; the retry is the chain's newest
+      // known failure, so its row stays with the writer that owns the full hop
+      // metadata — the next Attempt to start, or the end of the chain.
+      expect(originalAttempt.completeFailure).toHaveBeenCalledWith({
+        status: 400,
+        errorBody: ORIGINAL_BODY,
+        superseded: true,
+      });
+      expect(retryAttempt.completeFailure).not.toHaveBeenCalled();
+      // The failed retry is handed back untouched, so the chain still sees its 500.
+      expect(result!.forward.response.status).toBe(500);
+      expect(result!.forward.attempt).toBe(retryAttempt);
+    });
+
+    it('leaves the hop alone when Phoenix returns no patch to send', async () => {
+      const client = makeHealingClient();
+      client.heal.mockResolvedValue({ status: 'no_patch', issueId: 'issue-1452' });
+      const forward = trackedForward(ORIGINAL_BODY, 400);
+      const attempt = forward.attempt as TrackedAttempt;
+      const reforward = jest.fn();
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      const result = await serviceFor(client).maybeHeal(makeParams({ forward, reforward }));
+
+      // Nothing followed this hop, so nothing superseded it. Finalizing it here
+      // would mark the Request's last Attempt as superseded, which the glossary
+      // forbids; the chain's own terminal writer still records it.
+      expect(attempt.completeFailure).not.toHaveBeenCalled();
+      expect(reforward).not.toHaveBeenCalled();
+      expect(result!.record.outcome).toBe('unfixable');
     });
   });
 

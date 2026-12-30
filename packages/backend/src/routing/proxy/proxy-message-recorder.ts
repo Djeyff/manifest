@@ -764,8 +764,11 @@ export class ProxyMessageRecorder implements OnModuleDestroy {
    * middle of the fallback chain throws out of the chain before its local
    * failure list reaches a terminal writer, so these rows would otherwise stay
    * `pending` forever. Only rows still pending are touched: a terminal write
-   * that already landed keeps its real outcome. Updates run in parallel and a
-   * failed one never stops the rest.
+   * that already landed keeps its real outcome. A hop whose failure the chain had
+   * already observed is finalized before the next Attempt starts, so by here it is
+   * counted as the failure it was and only a genuinely unanswered Attempt — one
+   * with no established provider outcome — reaches the cancellation below.
+   * Updates run in parallel and a failed one never stops the rest.
    */
   async cancelPendingProviderAttempts(attempts: ProviderAttemptRef[]): Promise<void> {
     await Promise.all(

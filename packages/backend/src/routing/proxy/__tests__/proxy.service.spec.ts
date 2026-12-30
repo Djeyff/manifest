@@ -30,9 +30,12 @@ import type { DiscoveredModel } from '../../../model-discovery/model-fetcher';
 
 /**
  * Stream-warmup helper is mocked because the real implementation depends on
- * a streaming Response body. We control its return value per test.
+ * a streaming Response body. We control its return value per test. Only the peek
+ * itself is replaced: the disconnect guard is the production decision under test,
+ * so it stays the real export.
  */
 jest.mock('../stream-warmup', () => ({
+  ...jest.requireActual('../stream-warmup'),
   peekStream: jest.fn(),
   STREAM_WARMUP_MS: 15_000,
 }));
@@ -1140,6 +1143,36 @@ describe('ProxyService — orchestration', () => {
       const bodiless = await svc.proxyRequest(streamOpts());
       expect(deriveAutofixStatus(bodiless.autofix)).toBe('retry_succeeded');
       expect(mockedPeek).not.toHaveBeenCalled();
+    });
+
+    it('propagates a caller disconnect during the healed retry instead of degrading', async () => {
+      // Production wiring for RET-1452: the real AutofixService must see the
+      // inbound signal, or its reforward catch swallows the disconnect, hands
+      // back the original 400, and the Request is recorded as a provider fault.
+      const controller = new AbortController();
+      const abortError = new Error('The operation was aborted.');
+      abortError.name = 'AbortError';
+      controller.abort(abortError);
+      // The healed retry's stream dies exactly like a caller disconnect reads at
+      // this boundary; only the inbound signal says which it was.
+      mockedPeek.mockResolvedValue({
+        ok: false,
+        reason: 'error',
+        message: 'stream died',
+        error: abortError,
+      } as never);
+
+      await expect(svc.proxyRequest({ ...streamOpts(), signal: controller.signal })).rejects.toBe(
+        abortError,
+      );
+      // No fallback route is spent for a caller that already left.
+      expect(fallbackService.tryFallbacks).not.toHaveBeenCalled();
+      // The Phoenix evidence loop still closes for the retry that never landed.
+      expect(healingClient.reportOutcome).toHaveBeenCalledWith(
+        'heal-1',
+        expect.objectContaining({ retryStatusCode: 499 }),
+        expect.anything(),
+      );
     });
   });
 
@@ -2916,6 +2949,15 @@ describe('ProxyService — orchestration', () => {
       // terminal response still records the primary provider call.
       expect(result.meta.attempt).toEqual({ id: 'primary-attempt' });
       expect(result.meta.providerCallStarted).toBe(true);
+      // RET-1452: the chain is handed the primary's own outcome too, so the first
+      // fallback Attempt can finish the primary's row as the superseded failure it
+      // was instead of leaving it pending for a caller disconnect to cancel. The
+      // Attempt ref itself is passed through unmodified.
+      expect(call[23]).toEqual({
+        attempt: { id: 'primary-attempt' },
+        status: 500,
+        errorBody: 'boom',
+      });
     });
 
     it('does not retry a lifted stream fallback as its own fallback', async () => {
@@ -3023,6 +3065,90 @@ describe('ProxyService — orchestration', () => {
       expect(result.forward.attempt).toBe(attempt);
       expect(mockedPeek).toHaveBeenCalledWith(streamRes.body, 15_000);
       expect(momentum.recordTier).toHaveBeenCalled();
+    });
+
+    // RET-1452. The warm-up cannot tell a caller disconnect from a dead upstream,
+    // so it hands the read error back and the call site compares it with the
+    // inbound signal. These two cases pin that decision from both sides: the same
+    // warm-up failure must cancel the request for a caller that left and stay a
+    // provider fault for a caller that stayed.
+    it('propagates a caller disconnect during warm-up instead of failing the hop', async () => {
+      const controller = new AbortController();
+      const abortError = new Error('The operation was aborted.');
+      abortError.name = 'AbortError';
+      controller.abort(abortError);
+      const streamRes = new Response(new ReadableStream(), {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      });
+      fallbackService.tryForwardToProvider.mockResolvedValue({
+        response: streamRes,
+        isGoogle: false,
+        isAnthropic: false,
+        isChatGpt: false,
+      });
+      fallbackService.tryFallbacks.mockResolvedValue({ success: null, failures: [] } as never);
+      mockedPeek.mockResolvedValue({
+        ok: false,
+        reason: 'error',
+        message: 'stream died',
+        error: abortError,
+      } as never);
+
+      await expect(
+        svc.proxyRequest(
+          baseOpts({
+            body: { messages: [{ role: 'user', content: 'hi' }], stream: true },
+            signal: controller.signal,
+          }),
+        ),
+      ).rejects.toBe(abortError);
+      // The caller is gone: no further route may be spent.
+      expect(fallbackService.tryFallbacks).not.toHaveBeenCalled();
+    });
+
+    it('keeps a warm-up read error as a provider fault while the caller stays connected', async () => {
+      const streamRes = new Response(new ReadableStream(), {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      });
+      fallbackService.tryForwardToProvider.mockResolvedValue({
+        response: streamRes,
+        isGoogle: false,
+        isAnthropic: false,
+        isChatGpt: false,
+      });
+      // The same failure shape as a disconnect, from a caller that never left.
+      mockedPeek.mockResolvedValue({
+        ok: false,
+        reason: 'error',
+        message: 'stream died',
+        error: new Error('socket closed'),
+      } as never);
+      fallbackService.tryFallbacks.mockResolvedValue({
+        success: {
+          forward: {
+            response: okResponse(),
+            isGoogle: false,
+            isAnthropic: true,
+            isChatGpt: false,
+          },
+          model: 'claude',
+          provider: 'anthropic',
+          fallbackIndex: 0,
+        },
+        failures: [],
+      } as never);
+
+      const result = await svc.proxyRequest(
+        baseOpts({
+          body: { messages: [{ role: 'user', content: 'hi' }], stream: true },
+          signal: new AbortController().signal,
+        }),
+      );
+
+      expect(result.meta.fallbackFromModel).toBe('gpt-4o');
+      expect(fallbackService.tryFallbacks).toHaveBeenCalled();
     });
 
     it('falls back to the chain when warmup fails', async () => {
