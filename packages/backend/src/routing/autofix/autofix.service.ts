@@ -41,6 +41,12 @@ export interface MaybeHealParams {
   url?: string;
   /** Re-send a patched body to the provider and return the fresh forward. */
   reforward: (healedBody: Record<string, unknown>) => Promise<ForwardResult>;
+  /**
+   * Inbound request abort signal. A caller disconnect during the patched retry is
+   * a cancellation, not a provider fault, so it propagates instead of degrading
+   * to the original error (which would record the Request as failed).
+   */
+  signal?: AbortSignal;
 }
 
 export interface AutofixAttempt {
@@ -307,6 +313,9 @@ export class AutofixService {
     try {
       return await this.runHealOnce(params, cfg, status, originalText, originalForward);
     } catch (err) {
+      // A caller disconnect is not a degraded heal: propagate it so the proxy
+      // records the Request as cancelled instead of serving a provider fault.
+      if (params.signal?.aborted) throw err;
       // Defensive backstop: the common reforward failure is handled inside
       // runHealOnce (which preserves the chain), so this only fires on a truly
       // unexpected throw (e.g. reading the failed retry body). Degrade to the
@@ -424,6 +433,17 @@ export class AutofixService {
     // allow-list. Keep it that way so a new Phoenix status never silently no-ops.
     const healAttemptId = heal.healAttemptId;
     const healedBody = heal.healedBody;
+    // A patched retry is a new Attempt, which makes this hop's failure superseded
+    // right here. It would otherwise stay pending in the chain's local state until
+    // the chain ends, so a caller disconnecting during the patched retry would let
+    // the cancellation sweep rewrite a provider that did answer as a no-outcome
+    // cancellation. Finalizing it before the retry is sent keeps that failure
+    // counted in Attempt metrics whatever happens to the retry (RET-1452).
+    await params.forward.attempt?.completeFailure?.({
+      status,
+      errorBody: originalText,
+      superseded: true,
+    });
     let next: ForwardResult;
     try {
       next = await params.reforward(healedBody);
@@ -450,6 +470,10 @@ export class AutofixService {
         },
         config.harness,
       );
+      // The evidence loop is closed, so the disconnect outranks the degrade: the
+      // caller is gone, and returning the original error here would record a
+      // provider fault for a cancelled request.
+      if (params.signal?.aborted) throw err;
       return {
         forward: originalForward,
         record: { groupId, outcome: 'unfixable', original_http_status: status, chain },

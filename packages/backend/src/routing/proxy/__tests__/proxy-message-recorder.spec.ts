@@ -303,6 +303,82 @@ describe('ProxyMessageRecorder', () => {
       );
     });
 
+    /** Row-state double: an update carrying a status criterion only lands on a row
+     * that still matches it, the way the real WHERE clause does. */
+    function trackRows(...ids: string[]): Map<string, Record<string, unknown>> {
+      const rows = new Map<string, Record<string, unknown>>();
+      for (const id of ids) rows.set(id, { id, status: 'pending' });
+      updateMock.mockImplementation(
+        async (criteria: Record<string, unknown>, payload: Record<string, unknown>) => {
+          const row = rows.get(String(criteria.id));
+          if (!row) return { affected: 0 };
+          if (criteria.status !== undefined && row.status !== criteria.status) {
+            return { affected: 0 };
+          }
+          rows.set(String(criteria.id), { ...row, ...payload });
+          return { affected: 1 };
+        },
+      );
+      return rows;
+    }
+
+    function settledAttempt(id: string, attemptNumber: number, completedAtMs: number) {
+      return {
+        id,
+        attemptNumber,
+        startedAtMs: 1_000,
+        startedAt: '1970-01-01T00:00:01.000Z',
+        completedAtMs,
+        pendingWrite: Promise.resolve(true),
+      } as ProviderAttemptRef;
+    }
+
+    it('cancels only the Attempt the chain never finished', async () => {
+      // RET-1452. A hop the fallback chain saw fail is finalized before the chain
+      // advances, so its row is no longer pending when a caller disconnect reaches
+      // the sweep. That guard is what keeps a real provider fault counted, so the
+      // pair is asserted as written rows: the 503 keeps its outcome and only the
+      // Attempt that never answered is cancelled.
+      const rows = trackRows('attempt-503', 'attempt-disconnected');
+      const failedHop = settledAttempt('attempt-503', 1, 1_250);
+      const neverAnswered = settledAttempt('attempt-disconnected', 2, 1_400);
+
+      // The chain settling the hop it is leaving behind, then the disconnect sweep.
+      await recorder.completePendingProviderFailure(failedHop, 503, 'upstream unavailable', true);
+      await recorder.cancelPendingProviderAttempts([failedHop, neverAnswered]);
+
+      // One row per Attempt: no inserts, no duplicate numbering.
+      expect(insertMock).not.toHaveBeenCalled();
+      expect([...rows.keys()]).toEqual(['attempt-503', 'attempt-disconnected']);
+      expect(rows.get('attempt-503')).toMatchObject({
+        status: 'failed',
+        superseded: true,
+        error_http_status: 503,
+        error_message: 'upstream unavailable',
+        duration_ms: 250,
+      });
+      expect(rows.get('attempt-disconnected')).toMatchObject({
+        status: 'cancelled',
+        error_message: null,
+        error_code: null,
+        error_http_status: null,
+      });
+    });
+
+    it('keeps a settled outcome with an empty body out of the cancellation sweep', async () => {
+      // An empty provider body is still an established failure. It must land as a
+      // counted failure carrying the canonical message, and stay there when the
+      // disconnect sweep runs, rather than being rewritten as a cancellation.
+      const rows = trackRows('attempt-empty-500');
+      const attempt = settledAttempt('attempt-empty-500', 1, 1_100);
+
+      await recorder.completePendingProviderFailure(attempt, 500, '   ', true);
+      await recorder.cancelPendingProviderAttempts([attempt]);
+
+      const settled = rows.get('attempt-empty-500') as Record<string, unknown>;
+      expect(settled).toMatchObject({ status: 'failed', superseded: true, error_http_status: 500 });
+      expect(String(settled.error_message).trim().length).toBeGreaterThan(0);
+    });
     it('updates the same pending row with terminal status and measured duration', async () => {
       const attempt: ProviderAttemptRef = {
         id: 'attempt-1',

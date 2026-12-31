@@ -8,6 +8,12 @@ export interface ChatGptResponseQualifierOptions {
   downstreamFormat: DownstreamFormat;
   timeoutMs?: number;
   maxBufferSize?: number;
+  /**
+   * Inbound request abort signal. When it is aborted, a stream failure is a
+   * client/proxy disconnect rather than an upstream fault, so it propagates as
+   * a rejection (recorded as `cancelled`) instead of a synthetic 502.
+   */
+  signal?: AbortSignal;
 }
 
 interface ParsedEvent {
@@ -371,8 +377,9 @@ export async function qualifyChatGptResponse(
       );
       if (qualified) return qualified;
     }
-  } catch {
+  } catch (error) {
     await discard(reader);
+    if (options.signal?.aborted) throw error;
     return errorResponse(
       response,
       502,

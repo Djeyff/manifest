@@ -91,7 +91,33 @@ describe('ProxyController streaming abort', () => {
     releaseSlot: jest.Mock;
   };
   let providerClient: Record<string, jest.Mock>;
-  let mockMessageRepo: { insert: jest.Mock; findOne: jest.Mock; find: jest.Mock };
+  let mockMessageRepo: {
+    insert: jest.Mock;
+    update: jest.Mock;
+    findOne: jest.Mock;
+    find: jest.Mock;
+    manager: { getRepository: jest.Mock };
+  };
+  // Table-backed doubles so the assertions below read as the persisted shape
+  // rather than as a call log: update honours a status criterion the way the
+  // real WHERE clause does, so a second write to a finished row is a no-op.
+  const attemptRows = new Map<string, Record<string, unknown>>();
+  const requestRows: Record<string, unknown>[] = [];
+  const requestQb: Record<string, jest.Mock> = {
+    insert: jest.fn(),
+    into: jest.fn(),
+    values: jest.fn((row: Record<string, unknown>) => {
+      requestRows.push(row);
+      return requestQb;
+    }),
+    orUpdate: jest.fn(),
+    orIgnore: jest.fn(),
+    execute: jest.fn().mockResolvedValue(undefined),
+  };
+  for (const key of ['insert', 'into', 'orUpdate', 'orIgnore']) {
+    requestQb[key].mockReturnValue(requestQb);
+  }
+  const requestRepo = { createQueryBuilder: jest.fn(() => requestQb) };
   let modelDiscovery: { getModelsForAgent: jest.Mock };
   let recorder: ProxyMessageRecorder;
 
@@ -111,10 +137,25 @@ describe('ProxyController streaming abort', () => {
       convertAnthropicResponse: jest.fn(),
       convertAnthropicStreamChunk: jest.fn(),
     };
+    attemptRows.clear();
+    requestRows.length = 0;
     mockMessageRepo = {
-      insert: jest.fn().mockResolvedValue({}),
+      insert: jest.fn((row: Record<string, unknown>) => {
+        attemptRows.set(String(row.id), { ...row });
+        return Promise.resolve({});
+      }),
+      update: jest.fn((criteria: Record<string, unknown>, payload: Record<string, unknown>) => {
+        const row = attemptRows.get(String(criteria.id));
+        if (!row) return Promise.resolve({ affected: 0 });
+        if (criteria.status !== undefined && row.status !== criteria.status) {
+          return Promise.resolve({ affected: 0 });
+        }
+        attemptRows.set(String(criteria.id), { ...row, ...payload });
+        return Promise.resolve({ affected: 1 });
+      }),
       findOne: jest.fn().mockResolvedValue(null),
       find: jest.fn().mockResolvedValue([]),
+      manager: { getRepository: jest.fn(() => requestRepo) },
     };
     modelDiscovery = {
       getModelsForAgent: jest.fn().mockResolvedValue([]),
@@ -269,5 +310,96 @@ describe('ProxyController streaming abort', () => {
 
     // No agent_message rows written for the abort path
     expect(mockMessageRepo.insert).not.toHaveBeenCalled();
+  });
+
+  it('persists each failed hop as failed and only the disconnected hop as cancelled', async () => {
+    // Multi-hop disconnect (RET-1452). The chain carried a real 503 and a real
+    // 500 in local state when the third hop died on the client leaving. Those
+    // two providers did answer, so they must survive as counted failures; only
+    // the hop that never reached an outcome is a cancellation.
+    const abortError = new Error('The operation was aborted.');
+    abortError.name = 'AbortError';
+    proxyService.proxyRequest.mockImplementation(
+      async ({
+        signal,
+        startProviderAttempt,
+      }: {
+        signal: AbortSignal;
+        startProviderAttempt: (start: Record<string, unknown>) => Record<string, unknown>;
+      }) => {
+        type HopAttempt = Record<string, unknown> & {
+          completeFailure?: (failure: {
+            status: number;
+            errorBody: string;
+            superseded: boolean;
+          }) => Promise<unknown>;
+        };
+        // One route of the fallback chain. A hop whose provider already answered is
+        // finalized as superseded before the next Attempt opens — that is what the
+        // chain does now, and it is what the disconnect sweep relies on to tell a
+        // counted provider failure apart from an Attempt that never had one.
+        const hop = async (outcome?: { status: number; errorBody: string }) => {
+          const attempt = startProviderAttempt({
+            provider: 'openai',
+            model: 'gpt-5.3-codex',
+            authType: 'subscription',
+          }) as HopAttempt;
+          if (outcome) await attempt.completeFailure?.({ ...outcome, superseded: true });
+          return attempt;
+        };
+        await hop({ status: 503, errorBody: 'primary unavailable' });
+        await hop({ status: 500, errorBody: 'second hop exploded' });
+        await hop();
+        await new Promise((r) => setImmediate(r));
+        expect(signal.aborted).toBe(true);
+        throw abortError;
+      },
+    );
+
+    const req = mockRequest({ messages: [{ role: 'user', content: 'hi' }], stream: true });
+    const { res } = mockResponse();
+    let closeListener: (() => void) | undefined;
+    (res.once as jest.Mock).mockImplementation((event: string, cb: () => void) => {
+      if (event === 'close') closeListener = cb;
+    });
+
+    const handlerPromise = controller.chatCompletions(req as never, res as never);
+    await new Promise((r) => setImmediate(r));
+    closeListener!();
+    await expect(handlerPromise).resolves.toBeUndefined();
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+
+    const persisted = [...attemptRows.values()].sort(
+      (a, b) => Number(a.attempt_number) - Number(b.attempt_number),
+    );
+    expect(persisted.map((row) => row.status)).toEqual(['failed', 'failed', 'cancelled']);
+    expect(persisted[0]).toMatchObject({
+      attempt_number: 1,
+      superseded: true,
+      error_http_status: 503,
+      error_message: 'primary unavailable',
+    });
+    expect(persisted[1]).toMatchObject({
+      attempt_number: 2,
+      superseded: true,
+      error_http_status: 500,
+      error_message: 'second hop exploded',
+    });
+    // A cancellation carries no error fields and stays uncounted in outcome metrics.
+    expect(persisted[2]).toMatchObject({
+      attempt_number: 3,
+      error_message: null,
+      error_http_status: null,
+      superseded: false,
+    });
+    // Nothing on the cancelled row blames a provider or Manifest.
+    expect(persisted[2].error_code ?? null).toBeNull();
+    expect(persisted[2].error_origin ?? null).toBeNull();
+    // Tenant attribution survives on every row.
+    expect(persisted.every((row) => row.tenant_id === 'tenant-1')).toBe(true);
+    // The Request itself is cancelled, and no route was spent after the caller left.
+    expect(requestRows.at(-1)).toMatchObject({ status: 'cancelled' });
+    expect(proxyService.proxyRequest).toHaveBeenCalledTimes(1);
+    expect(mockMessageRepo.insert).toHaveBeenCalledTimes(3);
   });
 });

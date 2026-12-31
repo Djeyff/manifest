@@ -31,6 +31,15 @@ export interface WarmupFailure {
   ok: false;
   reason: 'timeout' | 'error' | 'empty';
   message: string;
+  /**
+   * The error that made the read fail, present only for reason 'error'. A
+   * caller disconnect tears the provider stream down from underneath the peek
+   * and reads exactly like a dead upstream, so the failure alone cannot say
+   * which happened. Call sites holding the inbound abort signal use this to
+   * rethrow the real cause instead of recording a provider fault.
+   * @see throwIfCallerDisconnected
+   */
+  error?: unknown;
 }
 
 export type WarmupResult = WarmupSuccess | WarmupFailure;
@@ -46,9 +55,9 @@ export async function peekStream(
   timeoutMs: number = STREAM_WARMUP_MS,
 ): Promise<WarmupResult> {
   const reader = source.getReader();
+  let timer: ReturnType<typeof setTimeout> | undefined;
 
   try {
-    let timer: ReturnType<typeof setTimeout> | undefined;
     const first = await Promise.race([
       reader.read(),
       new Promise<{ timedOut: true }>((resolve) => {
@@ -100,7 +109,28 @@ export async function peekStream(
   } catch (err) {
     reader.cancel().catch(() => {});
     reader.releaseLock();
+    clearTimeout(timer);
     const message = err instanceof Error ? err.message : String(err);
-    return { ok: false, reason: 'error', message };
+    // The error rides along so a caller that holds the inbound abort signal can
+    // tell its own disconnect from a dead upstream and rethrow it unchanged.
+    return { ok: false, reason: 'error', message, error: err };
   }
+}
+
+/**
+ * Report an error warm-up failure as what it was when the caller is the cause.
+ *
+ * A caller disconnect tears the provider stream down from underneath the peek,
+ * which is indistinguishable from a dead upstream until it is compared with the
+ * inbound abort signal. When that signal is aborted the read failure came from
+ * the caller leaving, so it is rethrown unchanged and the request reaches the
+ * controller's cancellation handler instead of being recorded as a provider 502
+ * nobody is waiting for any more. A genuine upstream drop, and a warm-up
+ * timeout (which has no underlying error), keep the existing fallback behavior.
+ */
+export function throwIfCallerDisconnected(
+  warmup: WarmupFailure,
+  signal: AbortSignal | undefined,
+): void {
+  if (signal?.aborted && warmup.error !== undefined) throw warmup.error;
 }

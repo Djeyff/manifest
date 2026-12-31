@@ -67,7 +67,7 @@ import {
   type WalletGateCallerContext,
 } from './wallet-budget';
 import { WalletBudgetService } from './wallet-budget.service';
-import { peekStream, STREAM_WARMUP_MS } from './stream-warmup';
+import { peekStream, STREAM_WARMUP_MS, throwIfCallerDisconnected } from './stream-warmup';
 import { toChatCompletionsRequest } from './responses-adapter';
 import { messagesToChatCompletionsRequest } from './anthropic-messages-adapter';
 import { effectiveRoutesForResponseMode } from '../routing-core/response-mode-guard';
@@ -571,6 +571,10 @@ export class ProxyService {
             authType: route.authType,
             apiMode: autofixApiMode,
             requestBody: wireRequestBody,
+            // Autofix must be able to tell a caller disconnect during the
+            // patched retry from a provider fault; without the signal it
+            // degrades to the original 4xx and the Request is recorded failed.
+            signal,
             reforward: (healedBody) =>
               this.reforwardHealed(healedBody, forward, {
                 agentId,
@@ -696,6 +700,13 @@ export class ProxyService {
         };
       }
 
+      // A caller disconnect tears the provider stream down from underneath the
+      // peek and reads exactly like a dead upstream. The warm-up verdict alone
+      // cannot tell the two apart, so consult the inbound signal first: when the
+      // caller is gone, propagate their error instead of turning the hop into a
+      // warm-up 502 for a response nobody is waiting for any more.
+      throwIfCallerDisconnected(warmup, signal);
+
       this.logger.warn(
         `Stream warmup failed: provider=${route.provider} model=${primaryModel} reason=${warmup.reason} message=${warmup.message}`,
       );
@@ -816,6 +827,9 @@ export class ProxyService {
     if (!ctx.stream || !retry.response.ok || !retry.response.body) return retry;
     const warmup = await peekStream(retry.response.body, STREAM_WARMUP_MS);
     if (!warmup.ok) {
+      // Same rule as the primary hop: the caller leaving is a cancellation, not
+      // a stalled patch, so it must not be recorded as a warm-up failure.
+      throwIfCallerDisconnected(warmup, ctx.signal);
       this.logger.warn(
         `Autofix retry stream warmup failed: provider=${ctx.provider} model=${ctx.model} ` +
           `reason=${warmup.reason} message=${warmup.message}`,
@@ -1455,6 +1469,11 @@ export class ProxyService {
       args.clientAnthropicBeta,
       args.walletCaller,
       args.preferredWallet,
+      // The primary did answer, and the chain carries that failure in local state
+      // until it ends. Handing the outcome to the chain lets the first fallback
+      // Attempt finalize the primary as a superseded failure, instead of leaving
+      // the row pending for a caller disconnect to rewrite as a cancellation.
+      { attempt: forward.attempt, status: primaryStatus, errorBody: primaryErrorBody },
     );
 
     this.recordTierIfScoring(sessionMomentumKey, resolved.tier);
